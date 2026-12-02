@@ -1,26 +1,58 @@
-# Connect the G1 and PC over Ethernet
+# Connect a robot and a PC over Ethernet
 
-Use this guide when ROS nodes on the PC need to discover nodes on the G1. The addresses and interface names depend on the installation.
+Use this guide when drivers publish on one machine and navigation or
+perception runs on another. It applies to the reference G1 and to another
+ROS 2 mobile base. Use the actual interface name, address and scan topic
+of your installation.
 
-1. Connect the cable. On each host, use `ip -br link` and `ip -br -4 addr` to identify the wired interface and its IPv4 prefix. Record the G1 address from the robot.
-2. In the PC’s wired IPv4 settings, select a free address on the G1’s wired subnet and use the same prefix length. Keep the two host addresses distinct. A direct link needs no gateway for traffic between these hosts.
-3. On the PC, enter the G1 address below. Check that the route reports the wired interface and that the peer responds.
+## Check the wired link
+
+On each host, identify the wired interface and its IPv4 prefix:
 
 ```bash
-read -rp "G1 wired IPv4 address: " robot_ip
+ip -br link
+ip -br -4 addr
+```
+
+For a direct connection, assign distinct addresses in the same subnet.
+A gateway is optional for traffic between those two hosts. On the PC,
+check which interface routes traffic to the robot:
+
+```bash
+read -rp "Robot wired IPv4 address: " robot_ip
 ip route get "$robot_ip"
 ping -c 3 "$robot_ip"
 ```
 
-4. Source the ROS environment on each host as described in [Host environment](environment.md). The reported project setup uses these settings on both machines:
+## Check ROS discovery and sample delivery
+
+Prepare the [host environment](environment.md) on both machines. Use
+matching ROS domain IDs and enable network discovery. If a DDS profile
+selects a network interface explicitly, verify that the interface exists
+on the host loading that profile.
+
+Start the laser driver on the robot. On the PC, use the actual scan topic:
 
 ```bash
-export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
-export ROS_DOMAIN_ID=0
-export ROS_LOCALHOST_ONLY=0
-printenv CYCLONEDDS_URI
+scan_topic=/scan
+ros2 topic info "$scan_topic" --verbose
+ros2 topic hz "$scan_topic"
 ```
 
-If the Cyclone DDS configuration selects an interface explicitly, check that it names the wired interface on that host. Review the [Unitree ROS 2 setup files](../src/unitree_ros2/) before sourcing a machine-specific configuration.
+The first command shows the discovered publishers and their QoS settings.
+The second checks whether scan samples reach the PC. If a publisher is
+visible but no samples arrive, check delivery locally on the robot and
+compare publisher and subscriber reliability.
 
-5. With the LiDAR pipeline running on the robot, run `ros2 topic info /scan --verbose` on the PC, then `ros2 topic hz /scan`. The first command checks discovery and endpoint QoS. The second checks sample delivery. If the topic appears without samples, inspect reliability compatibility and confirm that the robot is publishing scans locally.
+For the reference G1, the sensor pipeline exposes `/scan` and `/odom`.
+For another platform, use its topics here and pass those names to the
+navigation launch as `scan_topic` and `odom_topic`. Check the transform
+using the base and odometry frames configured for that robot:
+
+```bash
+ros2 run tf2_ros tf2_echo odom base_footprint
+```
+
+The Unitree network configuration and `eth0` convention apply to the
+reference G1. See the [Unitree ROS 2 setup](../src/unitree_ros2/) when
+preparing that platform.

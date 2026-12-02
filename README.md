@@ -1,4 +1,10 @@
-# g1_ws · Navigation and social navigation for the Unitree G1
+# ROS 2 Navigation and Social Navigation
+
+This workspace adds human-aware navigation to a mobile robot running ROS 2.
+It combines Nav2 localization and planning with person perception, social decision-making, spoken announcements and optional dialogue. The Unitree G1 EDU+ is the project's reference platform. The workspace also provides a `generic` platform configuration for integrating another mobile base.
+
+The system entry point is `social_navigation_bringup/system.launch.py`.
+Navigation, localization and mapping are provided by `social_nav2`.
 
 <p align="center">
   <img src="https://img.shields.io/badge/Robot-ROS%202%20Foxy-blue" alt="Robot: ROS 2 Foxy">
@@ -12,255 +18,161 @@
   <img src="img/g1_23dof.png" width="540" alt="Unitree G1 humanoid, 23-degree-of-freedom model">
 </p>
 
-*G1 model rendering from [Unitree Robotics](https://github.com/unitreerobotics/unitree_ros/blob/master/robots/g1_description/images/g1_23dof.png).*
+## Choose your platform
 
-This ROS 2 workspace connects Nav2 to the Unitree G1 EDU+ locomotion system. The navigation stack uses a LiDAR scan, odometry and a map to localize the robot and follow a goal. Social navigation adds person perception and coordinates stopping, communication and resumption when someone is in the robot’s path. OM integration is planned.
+| | Generic mobile base | Unitree G1 EDU+ |
+|---|---|---|
+| Platform setting | `platform:=generic` | `platform:=g1` |
+| Hardware startup | Start your robot's base and sensor drivers | Use `scripts/launch_g1_hardware.sh` |
+| Navigation inputs | Supply odometry, a laser scan and the corresponding transforms | The G1 hardware pipeline supplies `/odom`, `/scan` and the robot transforms |
+| Velocity interface | Connect the base controller to `/cmd_vel_mux` or remap that output to the controller's command topic | The G1 QoS adapter forwards `/cmd_vel_mux` to `/cmd_vel_rlsar` |
+| Command calibration | Use `enable_locomotion_calibration:=false` for pass-through | Enable calibration when using the corresponding G1 calibration profile |
 
-## Install and build before the first launch
+For either platform, the navigation command passes from `/cmd_vel` through
+`locomotion_calibration_node` to `/cmd_vel_nav_scaled`. `twist_mux` selects
+between navigation and teleoperation and publishes the selected command on
+`/cmd_vel_mux`. With calibration disabled, the calibration node forwards
+the `Twist` unchanged.
 
-Start with the [installation, PC-to-robot transfer and build guide](docs/installation.md).
-It covers cloning the workspace, transferring sources from the PC to the G1,
-installing dependencies, building the real-hardware locomotion bridge, and
-building the navigation and social packages.
+## Install dependencies and build
 
-Build on each machine that will run project software. The project G1 uses
-ROS 2 Foxy on ARM64. The development PC uses ROS 2 Humble on x86_64.
-After the build, continue with the launch configuration for your deployment.
+Follow the [installation guide](docs/installation.md) on each machine that
+will run project software. The reference deployment uses ROS 2 Humble on
+the PC and ROS 2 Foxy on the G1.
+
+### Install the velocity multiplexer
+
+Install the ROS package **`twist_mux`** on the host that runs the
+multiplexer. In the reference hybrid deployment, navigation runs on the PC.
+The repository supplies `twist_mux.yaml`, which configures the multiplexer.
+The executable is installed separately.
+
+In a terminal with the host's ROS distribution sourced:
+
+```bash
+sudo apt update
+sudo apt install "ros-${ROS_DISTRO}-twist-mux"
+ros2 pkg executables twist_mux
+```
+
+For example, the Humble package is `ros-humble-twist-mux`. If all navigation
+components run on the robot, install the package on the robot. See the
+installation guide for the remaining dependencies of each role.
+
+### Build the components you need
+
+Run these commands from the workspace root. Choose the build that matches
+the software you intend to run on that machine.
+
+| Build target | Example |
+|---|---|
+| Navigation and social packages on the reference PC | `bash scripts/build_packages.sh navigation --ros humble` |
+| Navigation and social packages on the reference G1 | `bash scripts/build_packages.sh navigation --ros foxy` |
+| G1 locomotion only | `bash scripts/build_packages.sh locomotion --ros foxy` |
+| Navigation and G1 locomotion together | `bash scripts/build_packages.sh both --ros foxy` |
+
+Add `--clean` to remove the selected packages' build and install directories
+before rebuilding. After a successful build, activate the workspace in the
+terminal you will use:
+
+```bash
+source install/setup.bash
+```
+
+## Quick start with your own mobile base
+
+Start the robot's drivers. For LiDAR navigation, provide:
+
+- Odometry (`nav_msgs/msg/Odometry`) and the transform from the odometry
+  frame to the robot base frame.
+- A laser scan (`sensor_msgs/msg/LaserScan`) and a transform connecting
+  the laser frame to the base.
+- A saved map for AMCL navigation. Use SLAM mode when creating a map.
+
+The following example starts LiDAR-only navigation on a Humble PC. Replace
+the map path and topic names with those used by your robot.
+
+```bash
+ros2 launch social_navigation_bringup system.launch.py \
+  platform:=generic \
+  deployment:=pc_all host:=pc ros_distro:=humble \
+  profile:=A interaction:=none navigation_mode:=nav2 \
+  map:="$HOME/maps/site.yaml" \
+  odom_topic:=/base/odom scan_topic:=/front/scan \
+  enable_yolo:=false start_visual_odometry:=false \
+  enable_locomotion_calibration:=false
+```
+
+Set the base frame, footprint and motion limits for the physical robot.
+The launch exposes `nav2_params_file`, `amcl_params_file` and
+`slam_params_file` for platform configuration. Camera-based person
+perception also requires compatible RGB and aligned depth inputs. Spoken
+interaction requires the audio services used by the selected deployment.
+
+## Quick start with the reference G1
+
+Three scripts cover the usual workflow:
+
+| Script | Purpose |
+|---|---|
+| `scripts/build_packages.sh` | Build navigation, G1 locomotion or both |
+| `scripts/launch_g1_hardware.sh` | Start the G1 sensor pipeline or a selected locomotion backend |
+| `scripts/launch_social_navigation.sh` | Inspect an experiment configuration or start its PC, robot or hybrid deployment |
+
+**1. Start the G1 sensors.** On the reference robot, the following selects
+the Livox LiDAR and calibrated DOG odometry:
+
+```bash
+bash scripts/launch_g1_hardware.sh hardware livox dogc
+```
+
+**2. Inspect the experiment on the PC.** Check the profile, interaction,
+platform, language, map and topics under `RESOLVED EXPERIMENT ARGUMENTS`.
+For an experiment in Spanish, select `es` in the script configuration and
+use the same configuration on both hosts.
+
+```bash
+bash scripts/launch_social_navigation.sh --show-args hybrid pc
+```
+
+**3. Start the hybrid deployment.** Keep both terminals open.
+
+```bash
+# On the G1
+bash scripts/launch_social_navigation.sh --run hybrid robot
+```
+
+```bash
+# On the PC
+bash scripts/launch_social_navigation.sh --run hybrid pc
+```
+
+**4. Select locomotion according to the test.** For a stationary goal and
+speech test, keep locomotion stopped. For a physical navigation trial,
+follow the [G1 locomotion procedure](docs/locomotion.md) and start one
+backend in a separate terminal on the robot:
+
+```bash
+# Unitree LOCO
+bash scripts/launch_g1_hardware.sh locomotion loco
+
+# Alternative: custom policy
+bash scripts/launch_g1_hardware.sh locomotion custom
+```
+
+The hardware script uses the reference robot's Foxy environment and `eth0`.
+For locomotion hosted on a PC, use the PC procedure and wired-interface
+selection in the locomotion guide.
 
 ## Test the framework on your G1
 
-Start with step 1, then open the task you want to run. Steps 3–5 accept an existing map of your environment. Each block identifies the host and includes a check for a successful run.
-
-<details>
-<summary><strong>1 · Shared hardware, scan and odometry</strong></summary>
-
-Use a built workspace on each participating host. For a wired PC, complete the [Ethernet check](docs/network.md). In **each new terminal**, source the [host environment](docs/environment.md). On the PC use Humble; on the robot use Foxy. The examples below place hardware on the G1 and navigation on the PC.
-
-**Terminal 1 · Start locomotion on the robot or PC**
-
-Choose one of the four combinations below. The locomotion host can be
-selected independently of the host running Nav2, perception or dialogue.
-Start one locomotion executable for the session.
-
-Prepare the [environment for the selected host](docs/environment.md).
-The project G1 uses `eth0` on the robot. For a PC launch, first complete
-the [Ethernet setup](docs/network.md). In the same PC terminal, identify
-the wired interface connected to the G1 and enter its name:
-
-```bash
-ip -br addr
-read -rp "Ethernet interface connected to the G1: " G1_IFACE
-ip -br addr show dev "$G1_IFACE"
-```
-
-**Before launching a custom policy from either host**, press **L2 + R2
-simultaneously** on the G1 controller and wait for Debug mode. If there
-is no audible confirmation, check the robot’s Debug-mode indicator before
-running the command.
-
-| Launch host | Locomotion backend | Run this command |
-| --- | --- | --- |
-| Robot · ROS 2 Foxy | Unitree LOCO (default) | `ros2 run rl_sar rl_real_g1_edu23_unitree_loco eth0 --real --control-backend=unitree_loco --max-motion-duration=0.0` |
-| Robot · ROS 2 Foxy | Custom policy | `ros2 run rl_sar rl_real_g1_edu23_unitree eth0 --real` |
-| PC · ROS 2 Humble | Unitree LOCO (default) | `ros2 run rl_sar rl_real_g1_edu23_unitree_loco "$G1_IFACE" --real --control-backend=unitree_loco --max-motion-duration=0.0` |
-| PC · ROS 2 Humble | Custom policy | `ros2 run rl_sar rl_real_g1_edu23_unitree "$G1_IFACE" --real` |
-
-**For all four combinations**, use the terminal where you started locomotion:
-
-1. Press **0** for **Bring Up**.
-2. Wait until bring-up completes and the G1 reaches its ready posture.
-3. Press **1** for **Enter Locomotion**.
-4. Keep this terminal running and continue with shared hardware bring-up.
-
-**Robot terminal 2 · shared hardware.** Start one hardware instance. Edit the three selections at the top before running. Use `camera=false` for mapping or ordinary navigation and `camera=true` for a social trial. For Livox, source the installed driver overlay first (on the project robot: `source ~/ros2_ws/install/setup.bash`, then `source ~/g1_ws/install/setup.bash`).
-```bash
-scan=livox          # livox or unitree
-odom=dogc           # see the source table below
-camera=false        # false for A; true for C or D
-livox_driver=false
-if [ "$scan" = livox ]; then livox_driver=true; fi
-dog_calibration=false
-if [ "$odom" = dogc ]; then dog_calibration=true; fi
-
-ros2 launch rl_sar hardware.launch.py \
-  run_robot_core:=true run_lidar_pipeline:=true \
-  lidar_source:="$scan" enable_livox_driver:="$livox_driver" \
-  scan_target_frame:=base_footprint scan_min_height:=-0.53 scan_max_height:=0.72 \
-  odom_source:="$odom" enable_dog_odom_calibration:="$dog_calibration" \
-  run_realsense_pipeline:="$camera" enable_realsense:="$camera" enable_realsense_tf:="$camera"
-```
-If a separate driver already supplies the Livox cloud, set `livox_driver=false` before executing the launch. The Livox height limits are in the project G1’s planar frame at pelvis height. Check these limits for your robot. Changing from A to C/D requires RGB-D: stop and restart terminal 2 with `camera=true`, or use the separate camera procedure in [Hardware](docs/hardware.md). Keep the same hardware running when switching between C and D.
-
-| Odometry choice | Selector input | What the robot must supply |
-| --- | --- | --- |
-| `dog` | `/dog_odom_2d` | Baseline planar DOG odometry. |
-| `dogc` | `/odom_dog_calibrated` | Calibrated DOG. This is the project's tested longitudinal correction. |
-| `unitree` | `/odom_unitree` | Unitree mode-state odometry. Observed with LOCO; verify publication with your backend. |
-| `aocf` | `/odom_aocf` | Start the configured adaptive DOG producer first. |
-| `mola` | `/odom_mola_nav` | Start configured MOLA and its navigation adapter first. |
-| `dogekf` | `/odom_dog_ekf` | Requires a running DOG EKF. Listed by the selector; no trial recipe supplied. |
-
-In the inspected robot core, automatic startup of the AOCF, MOLA adapter and DOG EKF nodes is commented out. Selecting one routes its input; confirm the producer delivers samples. Either scan choice feeds `/scan`. All odometry choices feed the same `/odom` and `odom → base_footprint` TF.
-
-**PC · verify the hardware before continuing.** Run each streaming check separately; press Ctrl+C after observing samples. For C/D also check color and aligned depth.
-```bash
-ros2 topic hz /scan
-ros2 topic hz /odom
-ros2 run tf2_ros tf2_echo odom base_footprint
-```
-
-
-**Profile A on PC.** In the supplied system launcher, remote image ingress is triggered by host placement even when social perception is disabled. This documentation bundle includes a [small launcher patch](docs/profile-a-image-ingress.patch). On the PC checkout that uses that launcher, apply it once before either A recipe. Run from a sourced terminal. An already updated checkout can skip this step.
-
-```bash
-cd ~/g1_ws
-git apply --check docs/profile-a-image-ingress.patch &&
-git apply docs/profile-a-image-ingress.patch &&
-colcon build --packages-select g1_social_bringup &&
-source install/setup.bash
-```
-If the check fails, inspect the launcher before proceeding. The RGB/depth ingress predicates and compressed-image sender should all require a camera-enabled profile. B, C and D retain their existing image paths.
-
-</details>
-
-<details>
-<summary><strong>2 · Create and save a map — A, LiDAR only</strong></summary>
-
-Use shared hardware with **camera=false**. In a prepared PC terminal, start asynchronous SLAM:
-```bash
-ros2 launch g1_social_bringup system.launch.py \
-  profile:=A interaction:=none \
-  deployment:=pc_perception host:=pc ros_distro:=humble \
-  camera_transport:=raw enable_yolo:=false start_visual_odometry:=false \
-  enable_visualization:=true enable_social_rviz:=false \
-  enable_ros4hri_visualization:=false enable_raw_image_visualization:=false \
-  navigation_mode:=slam
-```
-In a second PC terminal, the following check should print no matching nodes on a dedicated A session. If it prints one, identify the owning launch before continuing.
-```bash
-ros2 node list | grep -Ei 'realsense|yolo|image_ingress|rgb_network_transport|person_depth|person_tracking|visual_odometry|social_zone_generator'
-```
-Set the RViz fixed frame to `map`. Move the robot using the operator control already configured for your locomotion backend and observe the occupancy grid growing along the route. In another sourced PC terminal, check the map and save it under a fresh name:
-```bash
-ros2 topic info /map
-mkdir -p "$HOME/g1_ws/maps"
-ros2 run nav2_map_server map_saver_cli -f "$HOME/g1_ws/maps/g1_trial_01"
-ls -l "$HOME/g1_ws/maps/g1_trial_01".*
-```
-Expect a map YAML and its referenced occupancy image. Stop the SLAM system launch with Ctrl+C before starting AMCL; the hardware can keep running.
-
-</details>
-
-<details>
-<summary><strong>3 · Navigate on a saved map — A, LiDAR only</strong></summary>
-
-Use shared hardware with **camera=false**. Start with a saved map of the test area. In a prepared PC terminal:
-```bash
-map_file="$HOME/g1_ws/maps/g1_trial_01.yaml"
-test -r "$map_file" &&
-ros2 launch g1_social_bringup system.launch.py \
-  profile:=A interaction:=none \
-  deployment:=pc_perception host:=pc ros_distro:=humble \
-  camera_transport:=raw enable_yolo:=false start_visual_odometry:=false \
-  enable_visualization:=true enable_social_rviz:=false \
-  enable_ros4hri_visualization:=false enable_raw_image_visualization:=false \
-  navigation_mode:=nav2 map:="$map_file" controller:=dwb navigation_speed:=0.12
-```
-Use the selected odometry and scan from the shared hardware step. In RViz, set **2D Pose Estimate** at the robot’s actual position and heading. Check that the scan follows the walls. In another sourced terminal:
-```bash
-ros2 run tf2_ros tf2_echo map base_footprint
-# After stopping the TF display with Ctrl+C:
-ros2 action info /navigate_to_pose
-```
-Send a nearby reachable **Nav2 Goal**. Check that the action server accepts the goal and RViz reports arrival. Run the profile A node check below to confirm the visual and social pipelines are absent.
-In a second PC terminal, the following check should print no matching nodes on a dedicated A session. If it prints one, identify the owning launch before continuing.
-```bash
-ros2 node list | grep -Ei 'realsense|yolo|image_ingress|rgb_network_transport|person_depth|person_tracking|visual_odometry|social_zone_generator'
-```
-
-</details>
-
-<details>
-<summary><strong>4 · Social navigation — C, announcements</strong></summary>
-
-Start the shared hardware with **camera=true** and a saved map. Stop the preceding system launch on both hosts before changing profiles. Check RGB and aligned depth on the robot (Ctrl+C between checks).
-
-```bash
-ros2 topic hz /camera/camera/color/image_raw
-ros2 topic hz /camera/camera/aligned_depth_to_color/image_raw
-```
-**Robot terminal 3 · speech and RGB transport**
-
-```bash
-ros2 launch g1_social_bringup system.launch.py \
-  profile:=C interaction:=none deployment:=pc_perception \
-  camera_transport:=compressed identity_backend:=yolo_track language:=en \
-  host:=robot ros_distro:=foxy enable_yolo:=false \
-  navigation_mode:=nav2 enable_visualization:=false
-```
-**PC terminal 1 · inference, collaboration and Nav2**
-
-```bash
-ros2 launch g1_social_bringup system.launch.py \
-  profile:=C interaction:=none deployment:=pc_perception \
-  camera_transport:=compressed identity_backend:=yolo_track language:=en \
-  host:=pc ros_distro:=humble enable_yolo:=true \
-  collaboration_manager_type:=simple_cd anticipatory_planning_enabled:=false \
-  navigation_mode:=nav2 map:="$HOME/g1_ws/maps/g1_trial_01.yaml" \
-  controller:=dwb navigation_speed:=0.12 start_visual_odometry:=false \
-  enable_visualization:=true enable_social_rviz:=true
-```
-**PC terminal 2 · observe the encounter.** Check that the receiver and person tracker deliver data, set the initial pose in RViz and send a reachable goal.
-
-```bash
-ros2 topic hz /perception/transport/color
-# With a person in view, inspect the available social, speech and HRI streams:
-ros2 topic list -t | grep -E "social_navigation|explainability|/hri/"
-```
-Have a participant enter the path. Observe the stop and announcement, then have the participant clear the path. Check resumption or replanning and arrival at the original goal.
-
-</details>
-
-<details>
-<summary><strong>5 · Social navigation — D, dialogue</strong></summary>
-
-Start the shared hardware with **camera=true** and a saved map. Stop the preceding system launch on both hosts before changing profiles. Check RGB and aligned depth on the robot (Ctrl+C between checks).
-
-```bash
-ros2 topic hz /camera/camera/color/image_raw
-ros2 topic hz /camera/camera/aligned_depth_to_color/image_raw
-```
-**Robot terminal 3 · speech and RGB transport**
-
-```bash
-ros2 launch g1_social_bringup system.launch.py \
-  profile:=D interaction:=dialogue deployment:=pc_perception \
-  camera_transport:=compressed identity_backend:=yolo_track language:=en \
-  host:=robot ros_distro:=foxy enable_yolo:=false \
-  navigation_mode:=nav2 enable_visualization:=false
-```
-**PC terminal 1 · inference, collaboration and Nav2**
-
-```bash
-ros2 launch g1_social_bringup system.launch.py \
-  profile:=D interaction:=dialogue deployment:=pc_perception \
-  camera_transport:=compressed identity_backend:=yolo_track language:=en \
-  host:=pc ros_distro:=humble enable_yolo:=true \
-  collaboration_manager_type:=simple_cd anticipatory_planning_enabled:=false \
-  navigation_mode:=nav2 map:="$HOME/g1_ws/maps/g1_trial_01.yaml" \
-  controller:=dwb navigation_speed:=0.12 start_visual_odometry:=false \
-  enable_visualization:=true enable_social_rviz:=true
-```
-**PC terminal 2 · observe the encounter.** Check that the receiver and person tracker deliver data, set the initial pose in RViz and send a reachable goal.
-
-```bash
-ros2 topic hz /perception/transport/color
-# With a person in view, inspect the available social, speech and HRI streams:
-ros2 topic list -t | grep -E "social_navigation|explainability|/hri/"
-```
-Confirm microphone/ASR availability on the Humble dialogue host and audible speech on the robot. During a goal, have a participant enter the path, wait for the robot’s question and answer it. Observe permission and any agreed passing side, then the resumed goal. Record whether a directional mask was available when testing a side preference.
-
-</details>
+| Task | Guide |
+| --- | --- |
+| Start the sensors and verify scan, odometry and TF | [Hardware and sensor inputs](docs/hardware.md) |
+| Select Unitree LOCO or the custom policy for a physical trial | [G1 locomotion](docs/locomotion.md) |
+| Create a map or navigate on a saved map with profile A | [Mapping and navigation](docs/navigation.md) |
+| Configure profile B, camera obstacles and YOLO standby | [Camera deployment](docs/camera-deployment.md) |
+| Test goal announcements, dialogue and encounter handling in C/D | [Social navigation](docs/social-navigation.md) |
 
 ## System architecture
 
@@ -288,8 +200,8 @@ g1_ws/
 │   ├── rl_sar/src/rl_sar/       # Hardware, robot core and sensor launch files
 │   ├── humanoid_nav_bridge/     # Real-robot and simulation bridge launch files
 │   ├── g1_unitree_bridge/       # Includes the front video pipeline
-│   ├── g1_nav2/                 # Navigation, localization, mapping and calibration
-│   ├── g1_social_bringup/       # System launch and configuration
+│   ├── social_nav2/                 # Navigation, localization, mapping and calibration
+│   ├── social_navigation_bringup/       # System launch and configuration
 │   ├── g1_social_perception/    # Person identity and depth fusion
 │   ├── g1_social_costmap/       # Social navigation costmap components
 │   ├── g1_robot_collaboration/  # Navigation and interaction coordination

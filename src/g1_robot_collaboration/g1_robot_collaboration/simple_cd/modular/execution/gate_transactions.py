@@ -1,0 +1,690 @@
+"""Shared NavigationGoalGate transactions for configurations N-C and N-D.
+
+Purpose:
+    Centralize the command contract and result dispatch for
+    autonomous and negotiated social navigation.
+
+    Preserve exact navigation goal and command identity.
+
+    Separate Gate communication from configuration-specific
+    recovery policies and physical execution confirmation.
+
+Workflow:
+    Resolution policies submit navigation control requests
+    through the shared command mechanism.
+
+    Protected command admission preserves active adaptation
+    ownership and mandatory directional readiness.
+
+    The base command mechanism validates the command contract
+    and records the pending Gate transaction.
+
+    Gate results are dispatched according to transaction
+    ownership and the existing processing priority.
+
+Flow:
+    ┌──────────────────────────────────────────────────────────┐
+    │                   Social resolution                    │
+    └────────────────────────────┬─────────────────────────────┘
+                                 │
+                  ┌──────────────┴───────────────┐
+                  ▼                              ▼
+    ┌───────────────────────────┐ ┌────────────────────────────┐
+    │        Mode C             │ │          Mode D            │
+    │        DEVIATE            │ │         NEGOTIATE          │
+    └─────────────┬─────────────┘ └──────────────┬─────────────┘
+                  │                              │
+                  └──────────────┬───────────────┘
+                                 ▼
+    ┌──────────────────────────────────────────────────────────┐
+    │              ProtectedGateTransactionsMixin            │
+    │                                                          │
+    │                  Command admission                     │
+    │                  Adaptation ownership                  │
+    │                  Directional readiness                 │
+    └────────────────────────────┬─────────────────────────────┘
+                                 ▼
+    ┌──────────────────────────────────────────────────────────┐
+    │                   GateTransactionsMixin                │
+    │                                                          │
+    │                     _command()                          │
+    │                                                          │
+    │             Validate shared command contract           │
+    │             Preserve intent and direction              │
+    │             Record pending transaction                 │
+    └────────────────────────────┬─────────────────────────────┘
+                                 ▼
+    ┌──────────────────────────────────────────────────────────┐
+    │             _publish_collaborative_decision()          │
+    │                      ROS interface                      │
+    └────────────────────────────┬─────────────────────────────┘
+                                 ▼
+    ┌──────────────────────────────────────────────────────────┐
+    │                   NavigationGoalGate                    │
+    │                                                          │
+    │               START / WAIT / REPLAN / STOP              │
+    └────────────────────────────┬─────────────────────────────┘
+                                 ▼
+    ┌──────────────────────────────────────────────────────────┐
+    │                 Gate result feedback                    │
+    │                                                          │
+    │                Producer and version checks              │
+    │                Goal and request identity                │
+    └────────────────────────────┬─────────────────────────────┘
+                                 ▼
+    ┌──────────────────────────────────────────────────────────┐
+    │                 Ordered result dispatcher               │
+    └────────────────────────────┬─────────────────────────────┘
+                                 │
+         ┌───────────────────────┼────────────────────────┐
+         ▼                       ▼                        ▼
+    ┌──────────────────┐ ┌──────────────────┐ ┌──────────────────┐
+    │ Initial Nav2     │ │ Directional      │ │ Existing         │
+    │ abort handling   │ │ failure policy   │ │ same-goal retry  │
+    │                  │ │                  │ │                  │
+    │ nav2_retry.py    │ │ mode_d/recovery  │ │ nav2_retry.py    │
+    └──────────────────┘ └──────────────────┘ └──────────────────┘
+                                 │
+                       If result not consumed
+                                 ▼
+    ┌──────────────────────────────────────────────────────────┐
+    │                Negotiated adaptation                   │
+    │                                                          │
+    │              _on_adaptation_gate_result()              │
+    └────────────────────────────┬─────────────────────────────┘
+                                 │
+                       If result not consumed
+                                 ▼
+    ┌──────────────────────────────────────────────────────────┐
+    │                  Ordinary Gate results                  │
+    │                                                          │
+    │             super()._on_gate_command_result()            │
+    └────────────────────────────┬─────────────────────────────┘
+                                 ▼
+    ┌──────────────────────────────────────────────────────────┐
+    │                Shared transaction reconciliation        │
+    │                                                          │
+    │          GOAL_READY / HOLD_CONFIRMED / ACCEPTED           │
+    │                 REJECTED / EXPIRED                      │
+    └──────────────────────────────────────────────────────────┘
+
+Command contract:
+    START
+        Request guarded navigation execution.
+
+        Initial navigation:
+            No active social scope.
+            Direction NONE.
+
+        Mode C:
+            Autonomous navigation.
+            Direction NONE.
+
+        Mode D:
+            Confirmed passage permission.
+            Valid LEFT or RIGHT robot-relative direction.
+            Mandatory directional readiness.
+
+    WAIT
+        Request navigation hold through the Gate.
+
+    REPLAN
+        Preserve the existing Gate replanning contract.
+
+    STOP
+        Preserve the existing terminal control contract.
+
+    Candidate-based RESUME and non-empty path identifiers
+    are not supported by this C/D execution pipeline.
+
+Components:
+    GateTransactionsMixin
+
+        _json()
+            Decode versioned JSON messages from an expected
+            producer.
+
+        _command()
+            Validate and publish the shared command contract.
+
+        _on_gate_command_result()
+            Reconcile ordinary Gate transactions and social
+            hold acknowledgements.
+
+    ProtectedGateTransactionsMixin
+
+        _command()
+            Preserve adaptation admission, mandatory directional
+            readiness and exact START transaction identity.
+
+        _on_gate_command_result()
+            Dispatch Gate results to their existing policy
+            owners in the original processing order.
+
+Transaction ownership:
+    _control
+        Represents the pending shared Gate command.
+
+        Preserves action, request identity, goal identity,
+        path context and submission time.
+
+    _nav2_last_start
+        Preserves the most recent START transaction context.
+
+        Stores the effective mode, social scope, original
+        human direction and effective robot direction.
+
+    _adaptation_start_id
+        Preserves the existing adaptation START identity.
+
+    _ready_goals
+        Stores public goals reported ready by the Gate.
+
+    gate_ready_goal_id
+        Identifies the current public goal readiness.
+
+    pending_stop_hold_request_id
+        Identifies the existing social stop transaction.
+
+    nav2_cancel_confirmed
+        Represents the existing Gate cancellation confirmation.
+
+        It does not independently establish physical stopping.
+
+Integration:
+    nav2_retry.py
+        Owns initial and social same-goal retry policies.
+
+    stop_barrier.py
+        Owns physical stop evidence and stop barrier evaluation.
+
+    nav2_handoff.py
+        Owns guarded navigation handoff.
+
+    mode_d/directional_constraints.py
+        Provides mandatory directional readiness checks.
+
+    mode_d/recovery.py
+        Provides directional execution recovery decisions.
+
+    adaptation/negotiated_adaptation.py
+        Owns adaptation hold transactions.
+
+    supervision/
+        Monitors pending transaction deadlines and execution state.
+
+    simple_collaboration_manager.py
+        SimpleCDCollaborationManager
+
+        Owns ROS subscriptions, publishers, parameter
+        initialization and callback entry points.
+
+Constraints:
+    - Preserve exact command and public goal identity.
+    - Preserve existing Gate producer and version validation.
+    - Preserve existing command admission conditions.
+    - Preserve original human and robot directional semantics.
+    - Preserve mandatory directional readiness checks.
+    - Preserve the original Gate result dispatch priority.
+    - Do not accept candidate-based RESUME transactions.
+    - Do not interpret START acceptance as physical execution.
+    - Do not interpret Gate cancellation as physical stop alone.
+    - Do not bypass adaptation transaction ownership.
+    - Do not duplicate configuration-specific recovery policies.
+    - Preserve the original method override hierarchy.
+"""
+
+import json
+import time
+
+
+class GateTransactionsMixin:
+    """Provide shared Gate transaction mechanisms."""
+
+
+    # --------------------------------------------------
+    # VERSIONED JSON MESSAGE VALIDATION
+    # --------------------------------------------------
+
+    @staticmethod
+    def _json(msg, producer):
+        """Decode a versioned JSON message from an expected producer."""
+        try:
+            data = json.loads(msg.data)
+
+            if (
+                isinstance(data, dict)
+                and data.get("version") == 1
+                and data.get("producer") == producer
+            ):
+                return data
+
+        except (ValueError, TypeError, AttributeError):
+            pass
+
+        return None
+
+    # --------------------------------------------------
+    # SHARED GATE COMMAND CONTRACT
+    # --------------------------------------------------
+
+    def _command(self, action, reason, path_id=""):
+        """Build one consistent Gate command contract."""
+        action = str(action or "").strip().upper()
+        reason = str(reason or "").strip().upper()
+        path_id = str(path_id or "").strip()
+
+        if action == "RESUME" or path_id:
+            self.get_logger().error(
+                "[NAV PIPELINE] Path-based command rejected | "
+                f"action={action} | path={path_id}"
+            )
+            return ""
+
+        if action not in {"START", "WAIT", "REPLAN", "STOP"}:
+            return ""
+
+        mode = str(
+            getattr(self, "_episode_mode", "") or ""
+        ).strip().upper()
+
+        direction = str(
+            getattr(self, "_direction", "NONE") or "NONE"
+        ).strip().upper()
+
+        if direction not in {"NONE", "LEFT", "RIGHT"}:
+            return ""
+
+        gate_intent = str(
+            self.confirmed_human_intent or "UNKNOWN"
+        ).strip().upper()
+
+        gate_direction = direction
+
+        if action == "START":
+            if not self._scope:
+                if reason != "INITIAL_NAVIGATION_NO_SOCIAL_CONFLICT":
+                    return ""
+
+                gate_intent = "UNKNOWN"
+                gate_direction = "NONE"
+
+            elif mode == "C":
+                if reason != "AUTONOMOUS_MODE_C_NAV2_HANDOFF":
+                    return ""
+
+                gate_intent = "UNKNOWN"
+                gate_direction = "NONE"
+
+            elif mode == "D":
+                if reason != "CONFIRMED_PASSAGE_NAV2_HANDOFF":
+                    return ""
+
+                if direction not in {"LEFT", "RIGHT"}:
+                    return ""
+
+                if not (
+                    self.confirmed_human_intent == "ALLOW_PASSAGE"
+                    and self.dialogue_outcome == "ALLOW_CONFIRMED"
+                    and self._permission_applies_to_current_episode()
+                ):
+                    return ""
+
+                gate_intent = "ALLOW_PASSAGE"
+                gate_direction = direction
+
+            else:
+                return ""
+
+        request_id = self._publish_collaborative_decision(
+            action=action,
+            outcome="NAVIGATION_TRANSACTION",
+            human_intent=gate_intent,
+            directional_constraint=gate_direction,
+            path_id="",
+            reason=reason,
+        )
+
+        if request_id:
+            self._control = {
+                "action": action,
+                "request_id": request_id,
+                "goal": self.active_navigation_goal_id,
+                "path": "",
+                "sent": time.monotonic(),
+            }
+
+        return request_id
+
+    # --------------------------------------------------
+    # ORDINARY GATE RESULT RECONCILIATION
+    # --------------------------------------------------
+
+    def _on_gate_command_result(self, msg):
+        """Reconcile exact Gate commands and confirmed social holds."""
+        data = self._json(msg, "navigation_goal_gate")
+
+        if data is None:
+            return
+
+        goal_id = str(
+            data.get("navigation_goal_id") or ""
+        ).strip()
+
+        action = str(
+            data.get("action") or ""
+        ).strip().upper()
+
+        status = str(
+            data.get("status") or ""
+        ).strip().upper()
+
+        request_id = str(
+            data.get("request_id") or ""
+        ).strip()
+
+        if (
+            action == "GOAL_READY"
+            and status == "READY"
+            and goal_id
+        ):
+            self._ready_goals.add(goal_id)
+
+        if goal_id != self.active_navigation_goal_id:
+            return
+
+        if action == "GOAL_READY" and status == "READY":
+            self.gate_ready_goal_id = goal_id
+            return
+
+        pending = self._control
+
+        matches_pending = bool(
+            pending is not None
+            and pending["goal"] == goal_id
+            and pending["action"] == action
+            and pending["request_id"] == request_id
+        )
+
+        # The initial social STOP barrier has its own request ID.
+        # A confirmed Gate hold must release the matching local
+        # transaction; otherwise direct handoff stays blocked.
+        social_hold_confirmed = bool(
+            not self._released
+            and action == "WAIT"
+            and status == "HOLD_CONFIRMED"
+            and request_id
+            and request_id
+                == self.pending_stop_hold_request_id
+        )
+
+        if social_hold_confirmed:
+            self.nav2_cancel_confirmed = True
+
+            if matches_pending:
+                self._control = None
+
+            self._evaluate_stop_barrier()
+            return
+
+        if not matches_pending:
+            return
+
+        if status in {"REJECTED", "EXPIRED"}:
+            self._control = None
+
+            failure = (
+                "GATE_"
+                + str(
+                    data.get("reason") or status
+                ).strip().upper()
+            )
+
+            if self._nav_phase.startswith("DIRECT_NAV2_"):
+                self._fail_direct_nav2_handoff(failure)
+                return
+
+            if action in {"WAIT", "REPLAN", "STOP"}:
+                self.get_logger().error(
+                    "[GOAL GATE] Control rejected | "
+                    f"action={action} | reason={failure}"
+                )
+                return
+
+            self._retry(failure)
+            return
+
+        if action == "WAIT":
+            if status != "HOLD_CONFIRMED":
+                return
+
+            self._control = None
+            self.nav2_cancel_confirmed = True
+
+            if self._nav_phase == "DIRECT_NAV2_BLOCKED":
+                return
+
+            if self._nav_phase in {
+                "DIRECT_NAV2_WAIT_MASK",
+                "DIRECT_NAV2_WAIT_STOP",
+            }:
+                return
+
+            if not self._released:
+                self._nav_phase = "HELD"
+                self._evaluate_stop_barrier()
+                return
+
+            # A released episode must not return to the
+            # legacy HELD -> GENERATING pipeline.
+            self._nav_phase = "DIRECT_NAV2_BLOCKED"
+            return
+
+        if action == "REPLAN":
+            if status != "HOLD_CONFIRMED":
+                return
+
+            self._control = None
+            self.nav2_cancel_confirmed = True
+
+            if self._released:
+                self._fail_direct_nav2_handoff(
+                    "UNEXPECTED_REPLAN_TRANSACTION"
+                )
+            else:
+                self._nav_phase = "HELD"
+
+            return
+
+        if action == "START":
+            if status != "ACCEPTED":
+                return
+
+            self._control = None
+
+            self.initial_start_authorized_goal_id = goal_id
+            self._execution_sent_at = time.monotonic()
+
+            if (
+                self._nav_phase
+                == "DIRECT_NAV2_START_PENDING"
+            ):
+                self._nav_phase = "DIRECT_NAV2_STARTING"
+            else:
+                self._nav_phase = "STARTING"
+
+            self.get_logger().info(
+                "[NAV2 HANDOFF] START accepted | "
+                f"goal={goal_id} | "
+                "physical_execution_confirmed=False"
+            )
+            return
+
+        if action == "STOP" and status == "ACCEPTED":
+            self._control = None
+            return
+
+
+class ProtectedGateTransactionsMixin:
+    """Preserve existing Gate admission and dispatch priority."""
+
+
+    # --------------------------------------------------
+    # PROTECTED GATE COMMAND ADMISSION
+    # --------------------------------------------------
+
+    def _command(self, action, reason, path_id=""):
+        """Use the shared Gate contract and retain START identity."""
+        action = str(action or "").strip().upper()
+        reason = str(reason or "").strip().upper()
+        path_id = str(path_id or "").strip()
+
+        if action not in {"START", "WAIT", "REPLAN", "STOP"}:
+            return ""
+
+        if path_id:
+            return ""
+
+        if action == "START":
+            if self._adaptation is not None:
+                return ""
+
+            if (
+                self._scope
+                and self._episode_mode == "D"
+                and not self._direct_directional_ready()
+            ):
+                return ""
+
+        request_id = super()._command(
+            action,
+            reason,
+            path_id,
+        )
+
+        if request_id and action == "START":
+            mode = (
+                "INITIAL"
+                if not self._scope
+                else str(
+                    self._episode_mode or ""
+                ).strip().upper()
+            )
+
+            self._nav2_last_start = {
+                "goal": self.active_navigation_goal_id,
+                "request_id": request_id,
+                "mode": mode,
+                "scope": self._scope,
+                "robot_direction": (
+                    "NONE"
+                    if mode in {"INITIAL", "C"}
+                    else str(
+                        self._direction or "NONE"
+                    ).strip().upper()
+                ),
+                "human_direction": str(
+                    self.confirmed_human_direction or "NONE"
+                ).strip().upper(),
+            }
+
+            self._adaptation_start_id = request_id
+
+        return request_id
+
+    # --------------------------------------------------
+    # ORDERED GATE RESULT DISPATCH
+    # --------------------------------------------------
+
+    def _on_gate_command_result(self, msg):
+        """Route Gate results to their existing transaction owners.
+
+        Preserve the original dispatch priority:
+
+        1. Initial autonomous navigation abort.
+        2. Directional execution failure.
+        3. Existing social same-goal retry.
+        4. New social same-goal retry.
+        5. Negotiated adaptation transaction.
+        6. Ordinary Gate transaction reconciliation.
+
+        Each policy helper returns True when it consumes
+        the result, including intentionally ignored results
+        owned by that policy.
+        """
+
+        data = self._json(
+            msg,
+            "navigation_goal_gate",
+        )
+
+        if data is None:
+            return super()._on_gate_command_result(msg)
+
+        goal_id = str(
+            data.get("navigation_goal_id") or ""
+        ).strip()
+
+        if goal_id != self.active_navigation_goal_id:
+            return super()._on_gate_command_result(msg)
+
+        action = str(
+            data.get("action") or ""
+        ).strip().upper()
+
+        status = str(
+            data.get("status") or ""
+        ).strip().upper()
+
+        reason = str(
+            data.get("reason") or ""
+        ).strip().upper()
+
+        request_id = str(
+            data.get("request_id") or ""
+        ).strip()
+
+        # ----------------------------------------------
+        # INITIAL AUTONOMOUS NAVIGATION ABORT
+        # ----------------------------------------------
+        if self._on_initial_nav2_abort_result(data):
+            return
+
+        # ----------------------------------------------
+        # DIRECTIONAL EXECUTION FAILURE
+        # ----------------------------------------------
+        if self._on_directional_execution_failure(
+            goal_id,
+            action,
+            status,
+            reason,
+            request_id,
+        ):
+            return
+
+        # ----------------------------------------------
+        # EXISTING AND NEW SOCIAL SAME-GOAL RETRIES
+        # ----------------------------------------------
+        if self._on_social_nav2_retry_result(
+            goal_id,
+            action,
+            status,
+            reason,
+            request_id,
+        ):
+            return
+
+        # ----------------------------------------------
+        # NEGOTIATED ADAPTATION TRANSACTION
+        # ----------------------------------------------
+        if self._on_adaptation_gate_result(
+            action,
+            status,
+            request_id,
+        ):
+            return
+
+        # ----------------------------------------------
+        # ORDINARY GATE TRANSACTIONS
+        # ----------------------------------------------
+        return super()._on_gate_command_result(msg)

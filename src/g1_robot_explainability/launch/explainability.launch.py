@@ -30,9 +30,10 @@ This launch does NOT own:
 - navigation announcements;
 - NavigationGoalGate.
 
-Speech is owned by g1_social_bringup/speech.launch.py.
-Navigation execution is owned by g1_social_bringup/navigation.launch.py.
+Speech is owned by social_navigation_bringup/speech.launch.py.
+Navigation execution is owned by social_navigation_bringup/navigation.launch.py.
 """
+from g1_social_common.dialogue_texts import DEFAULT_DIALOGUE_LANGUAGE, supported_languages
 
 import os
 from pathlib import Path
@@ -217,7 +218,7 @@ def create_runtime_nodes(
         .lower()
     )
 
-    if language not in ("en", "es", "fr"):
+    if language not in supported_languages():
         raise RuntimeError(
             f"Unsupported language='{language}'. Expected 'en', 'es' or 'fr'."
         )
@@ -410,7 +411,7 @@ def generate_launch_description():
     )
 
     default_config = os.path.join(
-        get_package_share_directory("g1_social_bringup"),
+        get_package_share_directory("social_navigation_bringup"),
         "config",
         "social_system.yaml",
     )
@@ -469,8 +470,8 @@ def generate_launch_description():
 
         DeclareLaunchArgument(
             "language",
-            default_value="en",
-            choices=["en", "es", "fr"],
+            default_value=DEFAULT_DIALOGUE_LANGUAGE,
+            choices=supported_languages(),
             description=(
                 "Language used for generated social explanations."
             ),

@@ -1,0 +1,58 @@
+default_language: en
+languages:
+  fr:
+    display_name: French
+    locale: fr_FR
+    asr_language: fr
+    piper_model: ''
+    texts:
+      passage: Puis-je passer ?
+      confirm_allow: J’ai compris que je peux passer. Est-ce bien cela ?
+      confirm_allow_left: J’ai compris que je peux passer par votre gauche. Est-ce bien cela ?
+      confirm_allow_right: J’ai compris que je peux passer par votre droite. Est-ce bien cela ?
+      navigation_initial_pose: J’ai reçu ma position initiale. Vous pouvez choisir votre destination sur la carte.
+      navigation_goal_received: J’ai reçu votre destination. Je commence la navigation.
+      navigation_goal_succeeded: Je suis arrivé à destination.
+      navigation_goal_aborted: Je n’ai pas pu atteindre la destination. Veuillez choisir une nouvelle destination.
+      navigation_goal_canceled: La navigation a été annulée.
+      confirm_deny: J'ai compris que vous ne souhaitez pas que je passe. Est-ce bien cela ?
+      alternative_left: Le passage précédent est difficile. Puis-je passer par votre gauche à la place ?
+      alternative_right: Le passage précédent est difficile. Puis-je passer par votre droite à la place ?
+  en:
+    display_name: English
+    locale: en_US
+    asr_language: en
+    piper_model: en_US-ryan-medium.onnx
+    texts:
+      passage: May I pass?
+      confirm_allow: I understood that I may pass. Is that correct?
+      confirm_allow_left: I understood that I may pass on your left. Is that correct?
+      confirm_allow_right: I understood that I may pass on your right. Is that correct?
+      confirm_deny: I understood that you do not want me to pass. Is that correct?
+      alternative_left: The previous passage is difficult. May I pass on your left instead?
+      alternative_right: The previous passage is difficult. May I pass on your right instead?
+      navigation_initial_pose: I have received my initial position. I am ready for navigation. Please select your destination
+        on the map.
+      navigation_goal_received: I have received your destination. Navigation will begin now.
+      navigation_goal_succeeded: I have reached the destination.
+      navigation_goal_aborted: I could not reach the destination. Please send me a new goal.
+      navigation_goal_canceled: The navigation goal was canceled.
+  es:
+    display_name: Spanish
+    locale: es_ES
+    asr_language: es
+    piper_model: es_ES-davefx-medium.onnx
+    texts:
+      passage: ¿Puedo pasar?
+      confirm_allow: He entendido que puedo pasar. ¿Es correcto?
+      confirm_allow_left: He entendido que puedo pasar por su izquierda. ¿Es correcto?
+      confirm_allow_right: He entendido que puedo pasar por su derecha. ¿Es correcto?
+      confirm_deny: He entendido que no desea que pase. ¿Es correcto?
+      alternative_left: El paso anterior es difícil. ¿Puedo pasar por su izquierda en su lugar?
+      alternative_right: El paso anterior es difícil. ¿Puedo pasar por su derecha en su lugar?
+      navigation_initial_pose: He recibido mi posición inicial. Estoy listo para navegar. Por favor, seleccione su destino
+        en el mapa.
+      navigation_goal_received: He recibido su destino. La navegación comenzará ahora.
+      navigation_goal_succeeded: He llegado al destino.
+      navigation_goal_aborted: No pude alcanzar el destino. Por favor, envíeme un nuevo objetivo.
+      navigation_goal_canceled: El objetivo de navegación fue cancelado.

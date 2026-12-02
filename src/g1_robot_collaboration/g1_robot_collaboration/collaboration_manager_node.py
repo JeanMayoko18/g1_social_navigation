@@ -9498,6 +9498,7 @@ def main(args=None):
             "original",
         )
 
+
         manager_type = str(
             selector.get_parameter(
                 "collaboration_manager_type"
@@ -9508,19 +9509,29 @@ def main(args=None):
         selector.destroy_node()
         selector = None
 
-        if manager_type == "simple_cd":
+        # Select the collaboration architecture.
+        if manager_type == "original":
+            manager_class = CollaborationManager
+
+        elif manager_type == "simple_cd":
             from .simple_collaboration_manager import (
                 SimpleCDCollaborationManager,
             )
 
             manager_class = SimpleCDCollaborationManager
 
-        elif manager_type == "original":
-            manager_class = CollaborationManager
+        elif manager_type == "modular_cd":
+            from .simple_collaboration_manager import (
+                ModularCDCollaborationManager,
+            )
+
+            manager_class = ModularCDCollaborationManager
 
         else:
             raise ValueError(
-                f"Unsupported collaboration manager: {manager_type}"
+                f"Unsupported collaboration manager: "
+                f"{manager_type!r}. Expected original, "
+                "simple_cd or modular_cd."
             )
 
         node = manager_class()

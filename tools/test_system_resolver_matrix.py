@@ -24,7 +24,7 @@ WS = Path.home() / "g1_ws"
 RESOLVER = (
     WS
     / "src"
-    / "g1_social_bringup"
+    / "social_navigation_bringup"
     / "launch"
     / "system_resolver.py"
 )
