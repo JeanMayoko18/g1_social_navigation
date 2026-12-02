@@ -55,7 +55,7 @@ def generate_launch_description():
     params_file = LaunchConfiguration("params_file")
 
     default_params_file = os.path.join(
-        get_package_share_directory("g1_social_bringup"),
+        get_package_share_directory("social_navigation_bringup"),
         "config",
         "social_system.yaml",
     )
@@ -82,6 +82,15 @@ def generate_launch_description():
             default_value="true",
             choices=["true", "false"],
             description="Enable project-level HRI processing.",
+        ),
+        DeclareLaunchArgument(
+            "turn_cue_enabled",
+            default_value="auto",
+            choices=["auto", "true", "false"],
+            description=(
+                "Override HRI turn cues or preserve "
+                "the YAML configuration."
+            ),
         ),
         DeclareLaunchArgument(
             "params_file",

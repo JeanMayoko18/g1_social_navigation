@@ -1,7 +1,7 @@
 import os
 
 from ament_index_python import get_package_share_directory
-
+from launch.conditions import IfCondition
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
@@ -45,7 +45,7 @@ ETH0_ENV = {
 # ============================================================
 
 EKF_PARAMETERS_PATH = os.path.join(
-    get_package_share_directory("g1_nav2"),
+    get_package_share_directory("social_nav2"),
     "params",
     "dog_odom_ekf.yaml",
 )
@@ -218,6 +218,19 @@ def generate_launch_description():
         "lidar_source"
     )
 
+    def uses_one_odom_source(source_name):
+        """Enable a launch action for the selected odometry source."""
+        return IfCondition(
+            PythonExpression(["'", odom_source, "' == '", source_name, "'"])
+        )
+
+    def uses_odom_source(*source_names):
+        """Start an action when the selected odometry source needs it."""
+        return IfCondition(
+            PythonExpression([
+                "'", odom_source, "' in ", repr(source_names),
+            ])
+        )
     # ========================================================
     # LOW STATE -> JOINT STATES
     # ========================================================
@@ -252,7 +265,7 @@ def generate_launch_description():
     g1_with_tf_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             PathJoinSubstitution([
-                FindPackageShare("g1_nav2"),
+                FindPackageShare("social_nav2"),
                 "launch",
                 "g1_with_tf.launch.py",
             ])
@@ -746,7 +759,10 @@ def generate_launch_description():
             actions=[dog_odom_calibration_node],
         ),
 
-        #TimerAction(period=4.3, actions=[dog_odom_aocf_node],),
+        TimerAction(
+            period=4.3,
+            actions=[dog_odom_aocf_node],
+        ),
 
         TimerAction(
             period=4.5,
@@ -758,9 +774,15 @@ def generate_launch_description():
             actions=[odom_publisher],
         ),
 
-        #TimerAction(period=4.8, actions=[OpaqueFunction(function=create_dog_ekf)],),
+        TimerAction(
+            period=4.8,
+            actions=[OpaqueFunction(function=create_dog_ekf)],
+        ),
 
-        #TimerAction(period=4.9, actions=[mola_odom_adapter_node],),
+        TimerAction(
+            period=4.9,
+            actions=[mola_odom_adapter_node],
+        ),
 
         TimerAction(
             period=5.2,

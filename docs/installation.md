@@ -1,312 +1,502 @@
-# Install, transfer and build g1_ws
+# Install and build the social navigation workspace
 
-| Where you will run the software | What to prepare |
-| --- | --- |
-| Robot runs hardware and locomotion | Transfer the sources to the G1. Install the hardware dependencies and build `rl_sar` under Foxy. |
-| PC runs locomotion | Install the Unitree dependencies for the PC architecture and build `rl_sar` under Humble. Verify that the selected LOCO or custom-policy executable is installed. |
-| PC runs navigation and social processing | Build `g1_social_costmap` on the PC so Nav2 can load the social layer for profiles that use personal-space costs. Include `g1_dwb_critics` when using the project DWB configuration. |
-| Robot runs navigation or social processing | Build the packages assigned to the robot under Foxy. If Nav2 runs on the robot, build `g1_social_costmap` there for social navigation. Assign the ROS4HRI dialogue role to a Humble host. |
+This guide covers a fresh installation on a ROS 2 mobile robot, a development
+PC, or both. The Unitree G1 EDU+ is the project's reference platform. Its
+onboard computer runs ROS 2 Foxy on ARM64, and the reference development
+PC runs ROS 2 Humble on x86_64.
 
-| Hybrid deployment | Complete the build on both machines. Use the same project revision and build each host's own overlay. |
+The system entry point is `social_navigation_bringup/system.launch.py`.
+The `social_nav2` package provides navigation, localization and mapping.
+The examples use `~/g1_ws` because the reference scripts use that workspace
+path.
 
-## 1. Clone the project on the PC
+## 1. Choose what to install on each machine
+
+| What runs on this machine? | What to install or build |
+|---|---|
+| Navigation on a generic mobile base or PC | Nav2, `twist_mux`, the workspace navigation packages, the velocity pipeline, and the plugins required by the selected controller and profile |
+| Social perception | The project perception packages, the selected inference backend and its models. The host must receive compatible sensor data |
+| Speech or dialogue | The packages, models and audio resources used by that role. The reference deployment places Piper speech on the G1 and ROS4HRI dialogue and ASR on the Humble PC |
+| G1 sensors and robot core | The G1 hardware packages, Unitree dependencies, and drivers for the selected LiDAR and camera |
+| G1 locomotion | `rl_sar`, its Unitree dependencies, and the selected locomotion backend for the host architecture |
+| Hybrid deployment | The same project revision on both hosts, with each host building its own overlay and installing its role-specific dependencies |
+
+For another mobile base, start its own hardware drivers and use
+`platform:=generic`. The base must provide odometry, a laser scan and the
+corresponding TF transforms, and accept velocity commands from the common
+command output. Camera-based social profiles additionally require suitable
+perception inputs.
+
+See [deployment selection](deployment.md) for role placement and
+[camera deployment](camera-deployment.md) for image acquisition and transport.
+
+## 2. Obtain the project sources
 
 For a new checkout:
 
 ```bash
-git clone --recurse-submodules https://github.com/JeanMayoko18/g1_social_navigation.git ~/g1_ws
-cd ~/g1_ws
+git clone --recurse-submodules \
+  https://github.com/JeanMayoko18/g1_social_navigation.git \
+  "$HOME/g1_ws"
+
+cd "$HOME/g1_ws"
 ```
 
-If the workspace already exists, enter it with `cd ~/g1_ws`. Select the project
-branch you intend to deploy before transferring the sources.
-
-## 2. Transfer selected packages from the PC to the robot
-
-The navigation stack can run on ROS 2 mobile robots that provide a compatible
-laser scan, odometry, TF frames and velocity command interface. If you cloned
-`g1_ws` on your PC and want to run navigation onboard, you can either clone
-the repository directly on the robot or transfer selected source packages
-from your PC using `transfer_pkgs.sh`.
-
-### 1. Select the packages on the PC
-
-Open `~/g1_ws/transfer_pkgs.sh` and review the `packages` array. Include
-`g1_nav2` for navigation and `g1_social_costmap` if the robot will run Nav2
-with the social costmap layer. Include `rl_sar` when deploying the Unitree G1
-locomotion bridge. For another platform, use its own hardware drivers and
-velocity command interface.
-
-### 2. Enter the destination and start the transfer
-
-Complete the [wired network setup](network.md), then run the following
-commands in a Bash terminal **on the PC**:
+For an existing Git checkout, select the revision you intend to deploy and
+initialize its submodules:
 
 ```bash
-cd ~/g1_ws
+cd "$HOME/g1_ws"
+git submodule update --init --recursive
+```
+
+The repository contains three scripts used throughout this guide:
+
+| Script | Purpose |
+|---|---|
+| `scripts/build_packages.sh` | Build navigation, G1 locomotion, or both |
+| `scripts/launch_social_navigation.sh` | Inspect an experiment configuration or launch its PC, robot or hybrid deployment |
+| `scripts/launch_g1_hardware.sh` | Start the reference G1 sensor pipeline or a selected G1 locomotion backend |
+
+For a single-host installation, continue with section 4. For a distributed
+installation, prepare the sources on the second host before building there.
+
+## 3. Prepare the second host
+
+You can clone the same project revision directly on the second host.
+Alternatively, transfer selected sources from the PC. Build on the
+destination machine, particularly when moving from an x86_64 Humble PC
+to an ARM64 Foxy robot.
+
+### Transfer selected packages from the PC
+
+Open `scripts/transfer_pkgs.sh` and review its `packages` array. Include
+the packages needed by the destination roles. The renamed packages are
+`social_nav2` and `social_navigation_bringup`. The social costmap and DWB
+critic packages retain the names `g1_social_costmap` and `g1_dwb_critics`.
+
+After completing the [wired network setup](network.md), run on the PC:
+
+```bash
+cd "$HOME/g1_ws"
+
 read -rp "Robot SSH destination (user@IP): " ROBOT_HOST
-read -rp "Remote workspace path: " ROBOT_WORKSPACE
-ROBOT_HOST="$ROBOT_HOST" ROBOT_WORKSPACE="$ROBOT_WORKSPACE" bash transfer_pkgs.sh
+read -rp "Absolute workspace path on the robot: " ROBOT_WORKSPACE
+
+ROBOT_HOST="$ROBOT_HOST" ROBOT_WORKSPACE="$ROBOT_WORKSPACE" \
+  bash scripts/transfer_pkgs.sh
 ```
 
-At the first prompt, enter the robot's **SSH username and reachable IP
-address**, for example `unitree@192.168.1xx.16x`. At the second prompt,
-enter the **absolute workspace path on the robot**, for example
-`/home/unitree/g1_ws`. These values apply to this transfer. Press Enter
-at either prompt to use the corresponding G1 default configured in the script.
+For the reference G1, enter `unitree@` followed by its actual wired IP
+address and use `/home/unitree/g1_ws` as the destination workspace.
 
-The helper creates `src/` under the remote workspace and copies each selected
-package over SSH using `rsync`. If SSH asks for a password, enter the password
-for the robot account. A successful transfer prints `ALL TRANSFERS FINISHED`.
-If a package transfer fails, the script reports the package name and stops.
+### Transfer the workspace scripts
 
-### 3. Verify the sources and build on the robot
-
-Open a terminal **on the robot** and enter the workspace path you supplied
-during the transfer. For the example above:
+The package transfer copies selected source packages. Copy the build and
+launch scripts separately when the destination does not already have the
+same versions. From the same PC terminal, for the reference G1:
 
 ```bash
-cd /home/unitree/g1_ws
-ls src
+ssh "$ROBOT_HOST" "mkdir -p '$ROBOT_WORKSPACE/scripts'"
+
+rsync -av \
+  scripts/build_packages.sh \
+  scripts/launch_social_navigation.sh \
+  scripts/launch_g1_hardware.sh \
+  "$ROBOT_HOST:$ROBOT_WORKSPACE/scripts/"
 ```
 
-Verify that the selected packages are present, then follow the build steps
-below using a ROS 2 distribution supported by your platform and the framework.
-The Unitree G1 setup documented here uses ROS 2 Foxy.
+For a generic robot, transfer the scripts required by its deployment.
+`launch_g1_hardware.sh` belongs to the G1 integration.
 
-The helper transfers the source packages listed in `packages`. If navigation
-uses a saved map, also copy the map YAML and its referenced image to the host
-running Nav2. Transfer any workspace-level tools required by your launch
-procedure separately.
+Also provision resources on the machines that consume them:
 
-### Fresh GitHub clone
+- Copy the map YAML **and its referenced occupancy image** to the Nav2 host.
+  Preserve their relative paths when the YAML uses a relative `image` path.
+- Install inference models on the inference host, voice models on the speech
+  host, and ASR models on the dialogue host as applicable.
+- Copy any workspace-level environment helpers referenced by the launch
+  script. The reference PC uses `tools/source_g1_env.sh`.
+- Install architecture-specific drivers, SDKs and inference runtimes on the
+  destination. Build `build/` and `install/` locally.
 
-The development helper `transfer_test.sh` is excluded by `.gitignore`.
-For a fresh clone, the following alternative transfers the tracked project
-files over SSH. The first `rsync` previews the changes. The second applies
-them. Matching files on the robot can be updated.
+## 4. Prepare the build terminal
 
-```bash
-cd ~/g1_ws
-read -rp "Robot IP address: " robot_ip
-ssh "unitree@$robot_ip" 'mkdir -p ~/g1_ws'
+Start a fresh Bash terminal on the host being built. Deactivate any active
+Conda environment. Source the ROS distribution installed on that host.
 
-git ls-files -z | rsync -an --from0 --files-from=- ./ "unitree@$robot_ip:g1_ws/"
-git ls-files -z | rsync -a  --from0 --files-from=- ./ "unitree@$robot_ip:g1_ws/"
-```
-
-Provision external packages, untracked policy files and models separately.
-Build on the destination machine. The PC and robot use different CPU
-architectures and ROS distributions.
-
-## 3. Prepare the build terminal and install dependencies
-
-Use a fresh terminal on the machine you are building. If Conda is active,
-run `conda deactivate`. These commands assume the host's ROS distribution
-and ROS apt repository are already installed.
-
-**Robot — Foxy**
+**Reference PC — ROS 2 Humble**
 
 ```bash
-cd ~/g1_ws
-source /opt/ros/foxy/setup.bash
-```
-
-**PC — Humble**
-
-```bash
-cd ~/g1_ws
+cd "$HOME/g1_ws"
 source /opt/ros/humble/setup.bash
 ```
 
-**On each build host**, install the build tools and native dependencies:
+**Reference G1 — ROS 2 Foxy**
+
+```bash
+cd "$HOME/g1_ws"
+source /opt/ros/foxy/setup.bash
+```
+
+For another robot, select its supported ROS environment. Source any external
+overlays that supply dependencies before building the project. During a
+fresh-install check, use a terminal that has not sourced an older installation
+of this workspace.
+
+The following commands assume ROS 2 and its apt repository are already
+configured on the machine:
 
 ```bash
 sudo apt update
-sudo apt install build-essential cmake python3-colcon-common-extensions \
-  python3-rosdep libyaml-cpp-dev libeigen3-dev libboost-all-dev \
-  libspdlog-dev libfmt-dev libtbb-dev liblcm-dev \
-  "ros-$ROS_DISTRO-rmw-cyclonedds-cpp"
+sudo apt install \
+  git rsync build-essential cmake \
+  python3-colcon-common-extensions python3-rosdep \
+  "ros-${ROS_DISTRO}-rmw-cyclonedds-cpp"
 ```
 
-On a fresh checkout, the vendored `rl_sar`, `robot_msgs` and
-`robot_joint_controller` packages provide separate ROS 1 and ROS 2 manifests.
-Expose their ROS 2 manifests before running `rosdep` and `colcon`:
+If `rosdep` has never been initialized on this machine, run once:
 
 ```bash
-cd ~/g1_ws
-for pkg in rl_sar robot_msgs robot_joint_controller; do
-  dir="src/rl_sar/src/$pkg"
-  if [ ! -e "$dir/package.xml" ] && [ ! -L "$dir/package.xml" ]; then
-    ln -s package.ros2.xml "$dir/package.xml"
+sudo rosdep init
+```
+
+Update the dependency index. The reference G1 uses Foxy, so include
+end-of-life distributions when updating its index:
+
+```bash
+rosdep update --include-eol-distros
+```
+
+## 5. Install navigation dependencies on the navigation host
+
+### Nav2, mapping and the velocity multiplexer
+
+Run the following on the machine that starts the respective nodes. In the
+reference `pc_perception` deployment, the PC runs Nav2 and `twist_mux`.
+For onboard navigation, install them on the robot.
+
+```bash
+sudo apt install \
+  "ros-${ROS_DISTRO}-navigation2" \
+  "ros-${ROS_DISTRO}-nav2-bringup" \
+  "ros-${ROS_DISTRO}-twist-mux"
+```
+
+For mapping with SLAM Toolbox:
+
+```bash
+sudo apt install "ros-${ROS_DISTRO}-slam-toolbox"
+```
+
+Verify the multiplexer executable:
+
+```bash
+ros2 pkg executables twist_mux
+```
+
+The ROS package is **`twist_mux`**. The project already supplies
+`twist_mux.yaml`, which configures its command inputs and priorities.
+Installing the executable and supplying the YAML are both necessary.
+
+### Workspace velocity pipeline
+
+The navigation host also needs the workspace package `cmd_vel_qos_adapter`.
+It provides `locomotion_calibration_node`, which participates in the common
+pipeline on both platforms.
+
+| Stage | Interface |
+|---|---|
+| Navigation command | `/cmd_vel` |
+| Calibration or pass-through output | `/cmd_vel_nav_scaled` |
+| Navigation and teleoperation arbitration | `twist_mux` selects between `/cmd_vel_nav_scaled` and `/cmd_vel_teleop` |
+| Common velocity output | `/cmd_vel_mux` |
+| Reference G1 output | The G1 QoS adapter forwards the selected command to `/cmd_vel_rlsar` |
+
+With `enable_locomotion_calibration:=false`, the calibration node forwards
+the incoming `geometry_msgs/msg/Twist` unchanged. A generic base can consume
+`/cmd_vel_mux` directly or remap that output to the command topic expected
+by its base controller.
+
+### Controller and social costmap plugins
+
+Build these packages on the **host running Nav2** when using the corresponding
+project configurations:
+
+| Package | Used by |
+|---|---|
+| `g1_social_costmap` | Profiles that load `g1_social_costmap::SocialLayer` to apply costs around people |
+| `g1_dwb_critics` | DWB configurations that load the project's critics |
+| `cmd_vel_qos_adapter` | The common calibration/pass-through stage and the reference G1 command adapter |
+
+A plugin has to be available on the host where the Nav2 server loads it.
+For example, installing `g1_social_costmap` only on the robot does not
+provide the plugin to a controller server running on the PC.
+
+## 6. Prepare G1 hardware dependencies
+
+Complete this section on a host that runs reference G1 hardware or
+locomotion components. A generic base uses the dependencies supplied by
+its own hardware integration.
+
+### Native dependencies
+
+The reference hardware build uses the following development packages:
+
+```bash
+sudo apt install \
+  libyaml-cpp-dev libeigen3-dev libboost-all-dev \
+  libspdlog-dev libfmt-dev libtbb-dev liblcm-dev
+```
+
+### ROS 2 manifests
+
+On a fresh checkout, the vendored `rl_sar`, `robot_msgs` and
+`robot_joint_controller` packages provide separate ROS 1 and ROS 2
+manifests. If the active manifest is missing, expose the ROS 2 manifest
+before running `rosdep` or `colcon`:
+
+```bash
+cd "$HOME/g1_ws"
+
+for package in rl_sar robot_msgs robot_joint_controller; do
+  package_dir="src/rl_sar/src/$package"
+
+  if [[ ! -e "$package_dir/package.xml" && ! -L "$package_dir/package.xml" ]]; then
+    ln -s package.ros2.xml "$package_dir/package.xml"
   fi
 done
 ```
 
-Provide `unitree_go` and `unitree_hg` as source packages or source the
-installed overlay that supplies them. The project's onboard robot-core
-build expects Unitree SDK2 at `/home/unitree/unitree_sdk2`. For a custom
-locomotion policy, also provide the model and its matching inference runtime
-for the host architecture. See the [rl_sar dependency guide](../src/rl_sar/README.md).
+### Unitree SDK, drivers and models
 
-Initialize rosdep once per machine if needed, then install the dependencies
-declared by the workspace:
+- Provide `unitree_go` and `unitree_hg` as source packages or source the
+  external overlay that supplies them.
+- The reference onboard robot-core build expects Unitree SDK2 at
+  `/home/unitree/unitree_sdk2`. Check the configured SDK location when
+  preparing a different host.
+- For a custom locomotion policy, install the matching model and inference
+  runtime for the host architecture.
+- For Livox acquisition, install the Livox driver on the acquisition host.
+  The reference G1 hardware script sources `$HOME/ros2_ws/install/setup.bash`.
+- For RealSense acquisition, install the camera driver on the camera host.
+- The reference G1 uses the Cyclone DDS profile documented in the
+  [host environment guide](environment.md).
+
+See the [rl_sar dependency guide](../src/rl_sar/README.md) for the
+locomotion bridge and its external dependencies.
+
+## 7. Resolve dependencies for the selected source packages
+
+For a full reference checkout where you intend to prepare all components
+on the current machine:
 
 ```bash
-# Run once if rosdep has never been initialized on this machine:
-# sudo rosdep init
+cd "$HOME/g1_ws"
 
-rosdep update --include-eol-distros
-rosdep install --from-paths src --ignore-src --rosdistro "$ROS_DISTRO" -y
-colcon list --names-only
+rosdep install \
+  --from-paths src \
+  --ignore-src \
+  --rosdistro "$ROS_DISTRO" \
+  -y
 ```
 
-Review unresolved keys before building the corresponding packages. Depending
-on the deployment, external dependencies also include the Livox driver,
-RealSense driver, or dialogue packages. Source any installed external
-overlays in the build terminal.
-
-## 4. Build rl_sar for real hardware
-
-Run this step on the machine that will execute the locomotion bridge.
-
-If `unitree_go` is present as source and you need to build it separately:
+For a role-specific installation, give `rosdep` the source directories
+selected for that host. For example, the following resolves dependencies
+declared by the two navigation packages and three runtime packages covered
+in section 5:
 
 ```bash
-cd ~/g1_ws
-colcon build --symlink-install --packages-up-to unitree_go &&
+rosdep install \
+  --from-paths \
+    src/social_navigation_bringup \
+    src/social_nav2 \
+    src/cmd_vel_qos_adapter \
+    src/g1_social_costmap \
+    src/g1_dwb_critics \
+  --ignore-src \
+  --rosdistro "$ROS_DISTRO" \
+  -y
+```
+
+Extend that list with the source packages assigned to the host, including
+project messages, perception, collaboration, speech or dialogue as needed.
+When a dependency is supplied by another source package in the checkout,
+include that package's source directory in the selected set or provide it
+through a sourced overlay.
+
+Review unresolved dependency keys before building. External drivers,
+ROS4HRI packages, model files and manufacturer SDKs may require the
+installation procedure provided by their respective projects.
+
+Check that the renamed project packages are discoverable:
+
+```bash
+colcon list --base-paths src --names-only |
+  grep -E '^(social_nav2|social_navigation_bringup)$'
+```
+
+Expected package names:
+
+```text
+social_nav2
+social_navigation_bringup
+```
+
+## 8. Build the selected components
+
+Run the build helper from the workspace root. Its first argument selects
+the build target. `--ros` selects the distribution.
+
+```bash
+cd "$HOME/g1_ws"
+bash scripts/build_packages.sh --help
+```
+
+### First navigation build on a fresh host
+
+The navigation helper supports incremental development. On a fresh
+navigation host, first build the velocity package and the plugins used by
+the reference social DWB configuration, including their declared workspace
+dependencies:
+
+```bash
+colcon build --symlink-install \
+  --packages-up-to cmd_vel_qos_adapter g1_social_costmap g1_dwb_critics &&
 source install/setup.bash
 ```
 
-**First hardware build**, including workspace dependencies:
+Then run the navigation build for the current host:
 
 ```bash
-cd ~/g1_ws
-colcon build \
-  --symlink-install \
-  --packages-up-to rl_sar \
-  --cmake-args \
-    -DUSE_MUJOCO=OFF \
-    -DENABLE_REAL_ROBOT=ON &&
+bash scripts/build_packages.sh navigation --ros "$ROS_DISTRO" &&
 source install/setup.bash
 ```
 
-**Rebuild only `rl_sar`** after its dependencies are already available:
+If your deployment uses an additional workspace package that is outside
+the helper's selection, build that package and its dependencies with
+`colcon build --symlink-install --packages-up-to PACKAGE_NAME` and activate
+the resulting overlay.
+
+### Routine builds
+
+Choose one command according to the host's role:
+
+| Purpose | Command |
+|---|---|
+| Navigation and social software on the reference PC | `bash scripts/build_packages.sh navigation --ros humble` |
+| Navigation and social software on the reference G1 | `bash scripts/build_packages.sh navigation --ros foxy` |
+| G1 locomotion on the reference robot | `bash scripts/build_packages.sh locomotion --ros foxy` |
+| G1 locomotion on a prepared Humble PC | `bash scripts/build_packages.sh locomotion --ros humble` |
+| Navigation and G1 locomotion on the reference robot | `bash scripts/build_packages.sh both --ros foxy` |
+
+The locomotion target builds the real-robot configuration of `rl_sar`.
+For Unitree locomotion hosted on a PC, install the SDK and inference
+dependencies for the PC architecture and select the wired interface
+connected to the robot. See [locomotion](locomotion.md).
+
+### Clean rebuild
+
+Use an incremental build for routine source edits. Add `--clean` when
+the selected packages need a fresh build:
 
 ```bash
-cd ~/g1_ws
-colcon build \
-  --symlink-install \
-  --packages-select rl_sar \
-  --cmake-args \
-    -DUSE_MUJOCO=OFF \
-    -DENABLE_REAL_ROBOT=ON &&
-source install/setup.bash
+bash scripts/build_packages.sh navigation --clean --ros humble
 ```
 
-Verify the executables on the host from which you intend to start locomotion:
+For the reference G1 locomotion packages:
+
+```bash
+bash scripts/build_packages.sh locomotion --clean --ros foxy
+```
+
+After a successful build, activate the workspace in the shell where you
+will run ROS commands:
+
+```bash
+source "$HOME/g1_ws/install/setup.bash"
+```
+
+Running a build script in Bash cannot activate the overlay in its parent
+terminal. Repeat the environment setup when opening a new terminal.
+
+## 9. Verify the installation
+
+### Navigation host
+
+```bash
+ros2 pkg prefix social_navigation_bringup
+ros2 pkg prefix social_nav2
+
+test -r "$(ros2 pkg prefix social_nav2)/share/social_nav2/launch/robot_bringup.launch.py" &&
+  echo "Navigation bring-up file found"
+
+ros2 pkg executables twist_mux
+ros2 pkg executables cmd_vel_qos_adapter
+ros2 launch social_navigation_bringup system.launch.py --show-args
+```
+
+For the reference social DWB configuration:
+
+```bash
+ros2 pkg prefix g1_social_costmap
+ros2 pkg prefix g1_dwb_critics
+```
+
+The launch argument listing should include `platform`, `odom_topic`,
+`scan_topic`, `nav2_params_file`, `amcl_params_file`, `slam_params_file`,
+`profile`, `interaction` and `language`.
+
+### G1 locomotion host
 
 ```bash
 ros2 pkg executables rl_sar | grep rl_real_g1_edu23_unitree
 ```
 
-For Unitree LOCO, look for `rl_real_g1_edu23_unitree_loco`.
-For the custom policy, look for `rl_real_g1_edu23_unitree`.
-Continue with [locomotion on the robot or PC](locomotion.md).
+The expected executables are:
 
-## 5. Build navigation, social navigation and DWB critics
+- `rl_real_g1_edu23_unitree_loco` for Unitree LOCO.
+- `rl_real_g1_edu23_unitree` for the custom policy.
 
-Use the following package set for the full software build on a host with
-the corresponding dependencies installed. For a split deployment, select
-the packages required by the roles assigned to each host.
+### Inspect the experiment without starting it
 
-```bash
-cd ~/g1_ws
-
-packages=(
-  g1_pc_asr
-  g1_social_common
-  g1_robot_explainability
-  g1_social_bringup
-  g1_social_perception
-  g1_social_msgs
-  g1_social_costmap
-  g1_nav2
-  g1_robot_collaboration
-  g1_hri
-  g1_speaker_association
-)
-```
-
-**First build**, including package dependencies and the project DWB critics:
+On the reference PC:
 
 ```bash
-colcon build \
-  --symlink-install \
-  --packages-up-to "${packages[@]}" g1_dwb_critics &&
-source install/setup.bash
+bash scripts/launch_social_navigation.sh --show-args hybrid pc
 ```
 
-**Incremental build** of the selected packages in the same terminal:
+On the reference G1:
 
 ```bash
-colcon build \
-  --symlink-install \
-  --packages-select "${packages[@]}" &&
-source install/setup.bash
+bash scripts/launch_social_navigation.sh --show-args hybrid robot
 ```
 
-**Rebuild the DWB critics separately** after changing the plugin:
+Read **`RESOLVED EXPERIMENT ARGUMENTS`** to see what the experiment script
+will pass. The ROS argument listing below it describes the available
+arguments and their defaults. For a Spanish hybrid experiment, check that
+the resolved arguments include `language:=es` on both hosts.
 
-```bash
-colcon build \
-  --symlink-install \
-  --packages-select g1_dwb_critics &&
-source install/setup.bash
-```
+## 10. Continue to the first launch
 
-**Verify the navigation plugins on the host running Nav2.**
+| Task | Next step |
+|---|---|
+| Prepare a manual ROS terminal | [Host environment](environment.md) |
+| Connect a PC and robot over Ethernet | [Network setup](network.md) |
+| Start the reference G1 sensors | `bash scripts/launch_g1_hardware.sh hardware livox dogc` — see [hardware](hardware.md) |
+| Start G1 locomotion for a physical trial | [Locomotion procedure](locomotion.md) |
+| Start navigation with another mobile base | Start its drivers, then follow the `platform:=generic` example in [deployment](deployment.md) |
+| Start the reference hybrid experiment | Run `bash scripts/launch_social_navigation.sh --run hybrid robot` on the G1 and `bash scripts/launch_social_navigation.sh --run hybrid pc` on the PC |
+| Create a map or navigate on a saved map | [Mapping and navigation](navigation.md) |
+| Check perception, announcements and dialogue | [Social navigation](social-navigation.md) |
 
-```bash
-ros2 pkg prefix g1_social_costmap
-ros2 pkg prefix g1_dwb_critics
-ros2 launch g1_social_bringup system.launch.py --show-args
-```
-
-`g1_social_costmap` provides `g1_social_costmap::SocialLayer`. When the
-selected navigation profile loads this layer, it uses observations from
-`/social_perception/social_zones` to add costs around people in the local
-costmap. These costs allow the local controller to favor trajectories with
-greater interpersonal clearance.
-
-The commands above verify that the packages are installed and the system
-entry point is available. After launching the selected profile, check the
-effective local costmap configuration:
+After starting a profile that uses personal-space costs, verify the plugin
+configuration on the running Nav2 host:
 
 ```bash
 ros2 param get /local_costmap/local_costmap plugins
 ros2 param get /local_costmap/local_costmap social_layer.enabled
 ```
 
-For a profile using personal-space costs, expect `social_layer` in the
-plugin list and `true` for `social_layer.enabled`.
-
-## 6. Clean rebuild when needed
-
-For ordinary source changes, use the incremental commands above. If an
-isolated colcon build contains stale artifacts, remove the generated
-directories for the affected packages and repeat their build. For example,
-to clean the hardware bridge:
-
-```bash
-cd ~/g1_ws && rm -rf -- build/rl_sar install/rl_sar
-```
-
-If the affected packages are `robot_msgs`, `unitree_hg` and
-`robot_joint_controller`, clean their corresponding `build/<package>` and
-`install/<package>` directories before repeating the hardware build.
-The same package-specific procedure applies to the social packages and
-`g1_dwb_critics`. Keep `log/` available when diagnosing a failure.
-
-After a successful build, follow the [host environment guide](environment.md)
-in each new terminal, then choose the [launch configuration](deployment.md).
+For such a profile, expect `social_layer` in the plugin list and `true`
+for `social_layer.enabled`.

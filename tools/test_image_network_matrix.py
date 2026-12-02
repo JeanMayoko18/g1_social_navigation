@@ -36,7 +36,7 @@ WORKSPACE = Path(__file__).resolve().parents[1]
 RESOLVER_PATH = (
     WORKSPACE
     / "src"
-    / "g1_social_bringup"
+    / "social_navigation_bringup"
     / "launch"
     / "system_resolver.py"
 )

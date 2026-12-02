@@ -72,7 +72,7 @@ from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional
-
+from g1_social_common.dialogue_texts import language_settings, supported_languages
 import rclpy
 
 from rclpy.node import Node
@@ -268,6 +268,12 @@ class PiperTTSNode(Node):
             ),
         )
 
+        # Parameter declaration.
+        self.declare_parameter(
+            "french_model",
+            os.environ.get("G1_PIPER_FRENCH_MODEL", ""),
+        )
+
         # ---------------------------------------------------------------------
         # Voice
         # ---------------------------------------------------------------------
@@ -435,6 +441,15 @@ class PiperTTSNode(Node):
                 "english_model"
             ).value
         ).strip()
+
+        # Model configuration. The path is supplied by the deployment.
+        french_model_value = str(
+            self.get_parameter("french_model").value
+        ).strip() or os.environ.get("G1_PIPER_FRENCH_MODEL", "").strip()
+
+        self.french_model = (
+            Path(french_model_value).expanduser() if french_model_value else None
+        )
 
         self.spanish_model = Path(
             spanish_model_value
@@ -633,6 +648,38 @@ class PiperTTSNode(Node):
                 label="English",
             )
         )
+
+        # Model validation.
+        self.french_model_ready = (
+            self.french_model is not None
+            and self._validate_model(model=self.french_model, label="French")
+        )
+
+        # Additional voices are discovered directly from languages.yaml.
+        self.catalog_voice_models = {}
+
+        for code in supported_languages():
+            filename = language_settings(code)["piper_model"]
+            if not filename:
+                continue
+
+            path = Path(filename).expanduser()
+            if not path.is_absolute():
+                path = self.piper_model_directory / path
+
+            if self._validate_model(
+                model=path,
+                label=language_settings(code)["display_name"],
+            ):
+                self.catalog_voice_models[code] = path
+
+        if self.english_model_ready:
+            self.catalog_voice_models["en"] = self.english_model
+        if self.spanish_model_ready:
+            self.catalog_voice_models["es"] = self.spanish_model
+        if self.french_model_ready:
+            self.catalog_voice_models["fr"] = self.french_model
+
 
         self.runtime_ready = (
             self.piper_backend is not None
@@ -2443,54 +2490,18 @@ class PiperTTSNode(Node):
     # LANGUAGE / MODEL
     # =========================================================================
 
-    def _resolve_model(
-        self,
-        language: str,
-    ) -> Optional[Path]:
-        """
-        Resolve an available Piper model for a normalized language.
+    def _resolve_model(self, language):
+        """Return the available Piper voice for the selected language."""
+        code = normalize_dialogue_language(language)
+        model = self.catalog_voice_models.get(code)
 
-        Language validity belongs to g1_social_common.
-
-        This method only answers whether this Speech Manager currently has
-        a usable voice for the requested normalized language.
-        """
-
-        normalized = normalize_dialogue_language(
-            language
-        )
-
-        if normalized == "en":
-
-            if self.english_model_ready:
-                return self.english_model
-
-            self.get_logger().error(
-                "[TTS] English fallback voice is unavailable."
-            )
-
-            return None
-
-        if normalized == "es":
-
-            if self.spanish_model_ready:
-                return self.spanish_model
-
+        if model is None:
             self.get_logger().warning(
-                "[TTS] Spanish voice is not configured."
+                f"[TTS] No usable Piper voice configured for language={code!r}."
             )
 
-            return None
+        return model
 
-        # The language itself may be perfectly valid in g1_social_common.
-        # It simply has no Piper voice configured in this Speech Manager.
-        self.get_logger().warning(
-            "[TTS] No configured Piper voice for normalized "
-            f"language={normalized!r}."
-        )
-
-        return None
-        
     # =========================================================================
     # PIPER COMMAND
     # =========================================================================

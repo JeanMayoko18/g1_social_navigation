@@ -43,6 +43,7 @@ Notes:
     - This launch does not start ROS4HRI.
     - This launch does not start TTS.
 """
+from g1_social_common.dialogue_texts import DEFAULT_DIALOGUE_LANGUAGE, supported_languages
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
@@ -59,9 +60,13 @@ from ament_index_python.packages import get_package_share_directory
 def generate_launch_description():
     interaction = LaunchConfiguration("interaction")
     manager_type = LaunchConfiguration("collaboration_manager_type")
-
+    # Legacy and modular implementations belong to the same C/D family.
+    is_specialized_cd = PythonExpression([
+        "'", manager_type,
+        "' in ('simple_cd', 'modular_cd')",
+    ])
     config_file = os.path.join(
-        get_package_share_directory("g1_social_bringup"),
+        get_package_share_directory("social_navigation_bringup"),
         "config",
         "social_system.yaml",
     )
@@ -80,8 +85,9 @@ def generate_launch_description():
         name="robot_motion_state_monitor",
         output="screen",
         parameters=[
-                config_file,
-            ],
+            config_file,
+            {"cmd_vel_topic": LaunchConfiguration("motion_cmd_vel_topic")},
+        ],
     )
 
     pre_goal_announcement = Node(
@@ -90,7 +96,7 @@ def generate_launch_description():
         name="pre_goal_announcement",
         output="screen",
         parameters=[{
-            "language": "en",
+            "language": LaunchConfiguration("language"),
             "cooldown_sec": 35.0,
             "max_event_age_sec": 2.0,
         }],
@@ -105,8 +111,10 @@ def generate_launch_description():
         ],
         condition=IfCondition(
             PythonExpression([
-                "'", manager_type, "' == 'simple_cd' and '",
-                interaction, "' == 'dialogue'",
+                "'", manager_type,
+                "' in ('simple_cd', 'modular_cd') and '",
+                interaction,
+                "' == 'dialogue'",
             ])
         ),
     )
@@ -122,12 +130,24 @@ def generate_launch_description():
                 "or dialogue-based social resolution."
             ),
         ),
-        
+
+        DeclareLaunchArgument(
+            "motion_cmd_vel_topic",
+            default_value="/cmd_vel_rlsar",
+            description="Velocity command topic observed by the motion state monitor.",
+        ),
         DeclareLaunchArgument(
             "collaboration_manager_type",
             default_value="original",
-            choices=["original", "simple_cd"],
-            description="Select the collaboration manager implementation",
+            choices=[
+                "original",
+                "simple_cd",
+                "modular_cd",
+            ],
+            description=(
+                "Collaboration manager implementation: "
+                "original, legacy C/D or modular C/D."
+            ),
         ),
 
         DeclareLaunchArgument(
@@ -138,7 +158,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "language",
             default_value="en",
-            choices=["en", "fr", "es", "auto"],
+            choices=[*supported_languages(), "auto"],
             description="Human speech recognition language.",
         ),
         DeclareLaunchArgument(

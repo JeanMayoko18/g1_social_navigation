@@ -1,32 +1,89 @@
 # Launch navigation by deployment
 
-Before selecting a command, use the [launch matrix and camera placement guide](camera-deployment.md) to identify which hosts must run the system launch.
+Use `social_navigation_bringup/system.launch.py` to start the software
+roles assigned to a host. Start the robot's drivers separately. The
+navigation host and the host controlling the physical base can be chosen
+independently.
 
-Complete [environment setup](environment.md), [locomotion bring-up](locomotion.md) and [hardware bring-up](hardware.md) first. The tables below describe `g1_social_bringup system.launch.py`. The navigation deployment is independent of the locomotion host. Either the robot or the PC can run Unitree LOCO or the custom locomotion policy.
+| Argument | What it selects | Examples |
+|---|---|---|
+| `platform` | Robot integration and velocity command routing | `generic`, `g1` |
+| `deployment` | Placement of software roles across machines | `pc_all`, `robot_all`, `pc_perception`, `robot_perception` |
+| `host` | Machine running this launch instance | `pc`, `robot` |
+| `profile` | Navigation and perception behaviour | `A`, `B`, `C`, `D` |
+| `interaction` | Dialogue policy | `none`, `dialogue` |
+| `language` | Spoken language for the experiment | `en`, `es`, `fr` in the current configuration |
 
-| Argument | Meaning |
-| --- | --- |
-| `profile` | Which navigation behaviour to enable (A–D). |
-| `deployment` | Where software responsibilities are assigned. |
-| `host` | Which machine is running this instance of the launcher. |
-| `interaction` | Whether dialogue/HRI is enabled (`none` or `dialogue`). |
+## Select a deployment
 
-| Deployment | PC responsibilities | Robot responsibilities |
-| --- | --- | --- |
-| `pc_all` | All software roles | Hardware |
-| `robot_all` | Optional visualization | All software roles and hardware |
-| `pc_perception` | Vision, social perception, decision, navigation and explanation | Speech and hardware |
-| `robot_perception` | Vision, decision, navigation, explanation and visualization | Social perception, speech and hardware |
+| Deployment | PC | Robot |
+|---|---|---|
+| `pc_all` | Runs all enabled software roles | Supplies hardware data and accepts base commands |
+| `robot_all` | Can run optional visualization | Runs all enabled software roles and the hardware drivers |
+| `pc_perception` | Runs vision inference, social perception, decision, navigation, explanation, and dialogue when enabled | Runs speech when required and supplies hardware data |
+| `robot_perception` | Runs vision inference, decision, navigation, explanation, and visualization as configured | Runs social perception, speech when required, and hardware drivers |
 
-| Profile | pc_all | robot_all | pc_perception | robot_perception |
-| --- | --- | --- | --- | --- |
-| A, B | PC | Robot; optional PC for RViz | PC | PC |
-| C, D | PC | Robot; optional PC for RViz | PC + robot | PC + robot |
+The profile and interaction policy determine which roles are active.
+Camera acquisition and remote image transport can require an additional
+process on the camera host. See the [camera placement guide](camera-deployment.md).
 
-For hybrid runs that send RealSense images across Ethernet, the robot compresses RGB and the PC decompresses it; aligned depth uses the depth ingress path. Use `camera_transport:=compressed` on both participating instances. When acquisition and consumption are on the same machine, the network compression step is unnecessary.
+In the reference hybrid deployment, the G1 supplies RGB-D data and plays
+speech. The Humble PC runs Nav2 and the ROS4HRI dialogue role. Use
+`camera_transport:=compressed` on both hosts for remote RGB transport.
+Aligned depth uses the depth ingress path. The project's ROS4HRI dialogue
+configuration requires a Humble dialogue host.
 
-For mapping, select `navigation_mode:=slam` at this same system entry point. See [mapping and autonomous navigation](navigation.md) for mapping, map saving and switching to Nav2.
+## Use the experiment script
 
-## Select the deployment for the test
+From the workspace root, choose the topology and host:
 
-The [README runbooks](../README.md#test-the-framework-on-your-g1) give complete PC/robot command pairs. For profile A on the robot, use the same LiDAR-only hardware and A launch arguments, substituting `deployment:=robot_all host:=robot ros_distro:=foxy`. For optional PC visualization, use the same A mode and `deployment:=robot_all host:=pc ros_distro:=humble enable_visualization:=true`. For a PC-owned social stack use `deployment:=pc_all host:=pc ros_distro:=humble` with accessible camera, microphone and speaker resources; when the camera is remote, provide the expected image transport. The paired C/D examples use `pc_perception` with the camera and speaker on the robot. Dialogue requires Humble on the host owning the dialogue role; `robot_all` on a Foxy G1 cannot own ROS4HRI dialogue.
+| Run from | Inspect the configuration | Start the system |
+|---|---|---|
+| PC, all software on PC | `bash scripts/launch_social_navigation.sh --show-args pc` | `bash scripts/launch_social_navigation.sh --run pc` |
+| Robot, all software onboard | `bash scripts/launch_social_navigation.sh --show-args robot` | `bash scripts/launch_social_navigation.sh --run robot` |
+| Robot, reference hybrid run | `bash scripts/launch_social_navigation.sh --show-args hybrid robot` | `bash scripts/launch_social_navigation.sh --run hybrid robot` |
+| PC, reference hybrid run | `bash scripts/launch_social_navigation.sh --show-args hybrid pc` | `bash scripts/launch_social_navigation.sh --run hybrid pc` |
+
+The `hybrid` shortcut selects `deployment:=pc_perception`. Start one
+instance on each required host and keep its terminal open. For
+`robot_perception`, use the ROS launch entry point directly.
+
+Read `RESOLVED EXPERIMENT ARGUMENTS` to see the profile, platform, language,
+map and topics selected by the script. The subsequent ROS argument listing
+shows the launch defaults. For a Spanish hybrid experiment, both script
+instances should report `language:=es`.
+
+## Use another mobile base
+
+Start the base and sensor drivers supplied by your platform. Provide laser
+scans, odometry and the transforms linking the odometry, base and laser
+frames. Connect the base controller to the selected velocity output. The
+common output is `/cmd_vel_mux`; the G1 adapter forwards it to
+`/cmd_vel_rlsar` on the reference platform.
+
+For example, to run LiDAR navigation on a Humble PC with a generic base:
+
+```bash
+ros2 launch social_navigation_bringup system.launch.py \
+  platform:=generic deployment:=pc_all host:=pc ros_distro:=humble \
+  profile:=A interaction:=none navigation_mode:=nav2 \
+  map:="$HOME/maps/site.yaml" \
+  odom_topic:=/base/odom scan_topic:=/front/scan \
+  enable_yolo:=false start_visual_odometry:=false \
+  enable_locomotion_calibration:=false
+```
+
+Replace the map and topics with the ones used by your robot. Configure its
+base frame, footprint and motion limits before a physical navigation trial.
+Camera-based social profiles also require compatible perception inputs.
+
+## Use the reference G1
+
+Start the sensor pipeline using `scripts/launch_g1_hardware.sh`. For a
+stationary goal and speech test, keep locomotion stopped. For a physical
+navigation trial, follow the [G1 locomotion procedure](locomotion.md).
+Unitree LOCO or the custom policy can run on the G1 or on a suitably
+configured PC.
+
+For mapping, select `navigation_mode:=slam` at the same system entry point.
+See [mapping and navigation](navigation.md) for map saving and AMCL startup.

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 """Publish deterministic speech messages for navigation interactions."""
+from g1_social_common.dialogue_texts import DEFAULT_DIALOGUE_LANGUAGE, get_dialogue_text, supported_languages
 
 from collections import deque
 from typing import Deque, Set, Tuple
@@ -56,14 +57,6 @@ class NavigationInteractionSpeechNode(Node):
     # Supported languages
     # -----------------------------------------------------------------------
 
-    LANGUAGE_ENGLISH = "en"
-    LANGUAGE_SPANISH = "es"
-
-    SUPPORTED_LANGUAGES = {
-        LANGUAGE_ENGLISH,
-        LANGUAGE_SPANISH,
-    }
-
     def __init__(self) -> None:
         """Initialize parameters, internal state, and ROS interfaces."""
 
@@ -99,7 +92,7 @@ class NavigationInteractionSpeechNode(Node):
         # General behavior.
         self.declare_parameter(
             "language",
-            self.LANGUAGE_ENGLISH,
+            DEFAULT_DIALOGUE_LANGUAGE,
         )
         self.declare_parameter(
             "enabled",
@@ -145,13 +138,13 @@ class NavigationInteractionSpeechNode(Node):
             .lower()
         )
 
-        if self.language not in self.SUPPORTED_LANGUAGES:
+        if self.language not in supported_languages():
             self.get_logger().warning(
                 "[NAVIGATION SPEECH] "
                 f"Unsupported language='{self.language}'. "
                 "English will be used."
             )
-            self.language = self.LANGUAGE_ENGLISH
+            self.language = DEFAULT_DIALOGUE_LANGUAGE
 
         self.enabled = self._get_boolean_parameter(
             "enabled"
@@ -349,16 +342,7 @@ class NavigationInteractionSpeechNode(Node):
 
         self._publish_speech(
             decision_id=f"initial_pose_{initial_pose_id}",
-            english_text=(
-                "I have received my initial position. "
-                "I am ready for navigation. "
-                "Please select your destination on the map."
-            ),
-            spanish_text=(
-                "He recibido mi posición inicial. "
-                "Estoy listo para navegar. "
-                "Por favor, seleccione su destino en el mapa."
-            ),
+            text_key="navigation_initial_pose",
             speech_kind="INITIAL_POSE",
         )
 
@@ -488,14 +472,7 @@ class NavigationInteractionSpeechNode(Node):
         self._announce_goal_event(
             goal_id=goal_id,
             event_name=self.EVENT_RECEIVED,
-            english_text=(
-                "I have received your destination. "
-                "Navigation will begin now."
-            ),
-            spanish_text=(
-                "He recibido su destino. "
-                "La navegación comenzará ahora."
-            ),
+            text_key="navigation_goal_received",
         )
 
     def _handle_terminal_goal(
@@ -518,12 +495,7 @@ class NavigationInteractionSpeechNode(Node):
             self._close_goal(
                 goal_id=goal_id,
                 event_name=self.EVENT_SUCCEEDED,
-                english_text=(
-                    "I have reached the destination."
-                ),
-                spanish_text=(
-                    "He llegado al destino."
-                ),
+                text_key="navigation_goal_succeeded",
             )
             return
 
@@ -531,14 +503,7 @@ class NavigationInteractionSpeechNode(Node):
             self._close_goal(
                 goal_id=goal_id,
                 event_name=self.EVENT_ABORTED,
-                english_text=(
-                    "I could not reach the destination. "
-                    "Please send me a new goal."
-                ),
-                spanish_text=(
-                    "No pude alcanzar el destino. "
-                    "Por favor, envíeme un nuevo objetivo."
-                ),
+                text_key="navigation_goal_aborted",
             )
             return
 
@@ -546,12 +511,7 @@ class NavigationInteractionSpeechNode(Node):
             self._close_goal(
                 goal_id=goal_id,
                 event_name=self.EVENT_CANCELED,
-                english_text=(
-                    "The navigation goal was canceled."
-                ),
-                spanish_text=(
-                    "El objetivo de navegación fue cancelado."
-                ),
+                text_key="navigation_goal_canceled",
             )
 
     def _close_goal(
@@ -559,8 +519,7 @@ class NavigationInteractionSpeechNode(Node):
         *,
         goal_id: str,
         event_name: str,
-        english_text: str,
-        spanish_text: str,
+        text_key: str,
     ) -> None:
         """Close a goal UUID and optionally announce its final result."""
 
@@ -586,8 +545,7 @@ class NavigationInteractionSpeechNode(Node):
         self._announce_goal_event(
             goal_id=goal_id,
             event_name=event_name,
-            english_text=english_text,
-            spanish_text=spanish_text,
+            text_key=text_key,
         )
 
     # -----------------------------------------------------------------------
@@ -599,8 +557,7 @@ class NavigationInteractionSpeechNode(Node):
         *,
         goal_id: str,
         event_name: str,
-        english_text: str,
-        spanish_text: str,
+        text_key: str,
     ) -> None:
         """Publish one semantic event at most once for a goal UUID."""
 
@@ -626,8 +583,7 @@ class NavigationInteractionSpeechNode(Node):
 
         self._publish_speech(
             decision_id=decision_id,
-            english_text=english_text,
-            spanish_text=spanish_text,
+            text_key=text_key,
             speech_kind=(
                 "NAVIGATION_GOAL"
                 if event_name == self.EVENT_RECEIVED
@@ -697,8 +653,7 @@ class NavigationInteractionSpeechNode(Node):
     def _publish_speech(
         self,
         decision_id: str,
-        english_text: str,
-        spanish_text: str,
+        text_key: str,
         *,
         speech_kind: str,
     ) -> None:
@@ -715,10 +670,7 @@ class NavigationInteractionSpeechNode(Node):
 
         output.decision_id = decision_id
         output.language = self.language
-        output.text = self._select_text(
-            english_text=english_text,
-            spanish_text=spanish_text,
-        )
+        output.text = get_dialogue_text(text_key, self.language)
 
         output.provider = "deterministic"
         output.model = "navigation_interaction_v2"
@@ -738,18 +690,6 @@ class NavigationInteractionSpeechNode(Node):
             f"LANG={self.language}"
         )
 
-    def _select_text(
-        self,
-        *,
-        english_text: str,
-        spanish_text: str,
-    ) -> str:
-        """Select the speech text matching the configured language."""
-
-        if self.language == self.LANGUAGE_SPANISH:
-            return spanish_text
-
-        return english_text
 
 
 def main(args=None) -> None:

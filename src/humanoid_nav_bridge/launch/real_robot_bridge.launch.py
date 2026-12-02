@@ -192,7 +192,7 @@ def generate_launch_description():
     start_scan_amcl_gate = LaunchConfiguration("start_scan_amcl_gate")
     slam_start_delay = LaunchConfiguration("slam_start_delay")
 
-    g1_nav2_share = get_package_share_directory("g1_nav2")
+    g1_nav2_share = get_package_share_directory("social_nav2")
 
     # -------------------------
     # G1 real robot low-level launch args

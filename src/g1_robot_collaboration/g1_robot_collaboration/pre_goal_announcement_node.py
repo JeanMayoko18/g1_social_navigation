@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Annonce pré-goal indépendante de la FSM de collaboration."""
+"""Announce nearby people before a goal, independently of the collaboration FSM."""
 
 import time
 import uuid
@@ -27,7 +27,7 @@ class PreGoalAnnouncementNode(Node):
         self.declare_parameter("cooldown_sec", 35.0)
         self.declare_parameter("max_event_age_sec", 2.0)
 
-        # État local au nœud, indépendant de la FSM.
+        # Local state owned by this node.
         self._goal_id = ""
         self._nav_state_received = False
         self._seen = {}
@@ -38,7 +38,7 @@ class PreGoalAnnouncementNode(Node):
 
         self._goal_context_sub = None
 
-        # Perception sociale.
+        # Social perception decisions.
         self.create_subscription(
             SocialNavigationDecision,
             "/social_navigation/decision",
@@ -46,7 +46,7 @@ class PreGoalAnnouncementNode(Node):
             qos_profile_sensor_data,
         )
 
-        # État de navigation en lecture seule.
+        # Read-only navigation state.
         self.create_subscription(
             NavigationState,
             "/social_navigation/navigation_state",
@@ -54,7 +54,7 @@ class PreGoalAnnouncementNode(Node):
             qos_profile_sensor_data,
         )
 
-        # Résultats de nos propres annonces.
+        # Speech status for greetings issued by this node.
         self.create_subscription(
             SpeechStatus,
             "/explainability/speech_status",
@@ -62,7 +62,7 @@ class PreGoalAnnouncementNode(Node):
             10,
         )
 
-        # Publication directe vers le pipeline TTS.
+        # Publish greetings directly to the text-to-speech pipeline.
         self._text_pub = self.create_publisher(
             ExplanationText,
             "/explainability/text",
@@ -75,8 +75,8 @@ class PreGoalAnnouncementNode(Node):
             10,
         )
 
-        # Découverte du type ROS du contexte de goal.
-        # Cela évite de supposer le nom exact du message.
+        # Discover the message type used for public goal context.
+        # The topic type is resolved when its publisher becomes available.
         self._goal_context_timer = self.create_timer(
             1.0,
             self._subscribe_goal_context,
@@ -88,7 +88,7 @@ class PreGoalAnnouncementNode(Node):
         )
 
     # --------------------------------------------------
-    # SURVEILLANCE DU GOAL PUBLIC
+    # PUBLIC GOAL MONITORING
     # --------------------------------------------------
 
     def _subscribe_goal_context(self):
@@ -159,71 +159,78 @@ class PreGoalAnnouncementNode(Node):
             self._cancel_own_announcement()
 
     # --------------------------------------------------
-    # DÉTECTION AVANT GOAL
+    # PRE-GOAL DETECTION
     # --------------------------------------------------
 
     def _on_decision(self, msg):
+        """Publish at most one pre-goal greeting per person and social episode."""
 
-        if (
-            str(msg.event).strip().upper()
-            != "INTRUSION_CONFIRMED"
-        ):
+        # --------------------------------------------------
+        # PRE-GOAL ELIGIBILITY
+        # --------------------------------------------------
+
+        if str(msg.event).strip().upper() != "INTRUSION_CONFIRMED":
             return
 
-        # Aucune autorisation de modifier la FSM.
-        # On vérifie uniquement la présence d'un goal.
+        # A decision can retain the ID of a goal that has already ended.
+        decision_goal_id = str(msg.navigation_goal_id or "").strip()
+        decision_state = str(msg.navigation_state or "").strip().upper()
+        terminal_goal = decision_state in {"SUCCEEDED", "ABORTED", "CANCELED"}
+
         if (
             not self._nav_state_received
             or self._goal_id
-            or str(msg.navigation_goal_id or "").strip()
             or bool(msg.navigation_active)
+            or (decision_goal_id and not terminal_goal)
         ):
             return
 
-        person = str(msg.person_id or "").strip()
+        # --------------------------------------------------
+        # PERSON AND EPISODE IDENTITY
+        # --------------------------------------------------
 
-        if not person:
+        person = str(msg.person_id or "").strip()
+        tracking = str(msg.tracking_session_id or "").strip()
+
+        # Canonical decision ID: producer:episode:sequence.
+        parts = str(msg.decision_id or "").strip().split(":")
+        if len(parts) != 3:
             return
 
-        # Rejeter les événements trop anciens.
+        producer, episode, sequence = (part.strip() for part in parts)
+        if not (person and tracking and producer and episode):
+            return
+
+        if not sequence.isascii() or not sequence.isdigit() or int(sequence) < 1:
+            return
+
+        # Multiple observations of the same person share this greeting key.
+        key = (producer, episode, tracking, person)
+        if key in self._seen:
+            return
+
+        # --------------------------------------------------
+        # OBSERVATION FRESHNESS
+        # --------------------------------------------------
+
         stamp = msg.header.stamp
-
-        stamp_ns = (
-            int(stamp.sec) * 1_000_000_000
-            + int(stamp.nanosec)
-        )
-
-        age_sec = (
-            self.get_clock().now().nanoseconds - stamp_ns
-        ) / 1e9
-
-        max_age_sec = float(
-            self.get_parameter("max_event_age_sec").value
-        )
+        stamp_ns = int(stamp.sec) * 1_000_000_000 + int(stamp.nanosec)
+        age_sec = (self.get_clock().now().nanoseconds - stamp_ns) / 1e9
+        max_age_sec = float(self.get_parameter("max_event_age_sec").value)
 
         if not (-0.2 <= age_sec <= max_age_sec):
             return
 
+        # --------------------------------------------------
+        # SPEECH AVAILABILITY AND GLOBAL COOLDOWN
+        # --------------------------------------------------
+
         now = time.monotonic()
+        cooldown = float(self.get_parameter("cooldown_sec").value)
 
-        cooldown = float(
-            self.get_parameter("cooldown_sec").value
-        )
-
-        key = (
-            str(msg.tracking_session_id or "").strip(),
-            person,
-        )
-
-        # Éviter les annonces répétitives.
-        if (
-            now - self._last_announcement_at < cooldown
-            or now - self._seen.get(
-                key,
-                float("-inf"),
-            ) < cooldown
-            or self._speech_id
-        ):
+        # A suppressed observation can be reconsidered on a later decision.
+        # Only _publish_greeting() records a greeting attempt in _seen.
+        if self._speech_id or now - self._last_announcement_at < cooldown:
             return
 
         self._publish_greeting(
@@ -234,7 +241,7 @@ class PreGoalAnnouncementNode(Node):
         )
 
     # --------------------------------------------------
-    # CONSTRUCTION DE L'ANNONCE
+    # GREETING CONSTRUCTION
     # --------------------------------------------------
 
     def _publish_greeting(self, person, key, now, *, distance):
@@ -380,7 +387,7 @@ class PreGoalAnnouncementNode(Node):
         )
 
     # --------------------------------------------------
-    # ANNULATION LORSQU'UN GOAL ARRIVE
+    # CANCEL THE GREETING WHEN A GOAL ARRIVES
     # --------------------------------------------------
 
     def _cancel_own_announcement(self):
@@ -401,7 +408,7 @@ class PreGoalAnnouncementNode(Node):
         self._speech_id = ""
 
     # --------------------------------------------------
-    # RÉSULTAT AUDIO INDÉPENDANT
+    # GREETING SPEECH STATUS
     # --------------------------------------------------
 
     def _on_speech_status(self, msg):
@@ -422,10 +429,11 @@ class PreGoalAnnouncementNode(Node):
             self._speech_id = ""
 
     # --------------------------------------------------
-    # ENTRETIEN LOCAL
+    # LOCAL MAINTENANCE
     # --------------------------------------------------
 
     def _maintenance(self):
+        """Cancel a stale speech transaction and retain episode greeting history."""
 
         now = time.monotonic()
 
@@ -436,15 +444,11 @@ class PreGoalAnnouncementNode(Node):
             self.get_logger().warning(
                 "[PRE-GOAL] Speech timeout"
             )
-
             self._cancel_own_announcement()
 
-        # Nettoyage de l'historique, sans effet ROS.
-        self._seen = {
-            key: last
-            for key, last in self._seen.items()
-            if now - last < 180.0
-        }
+        # Greeting history belongs to the lifetime of this node.
+        # A long episode or a temporary observation loss must not
+        # make an already greeted person eligible again.
 
 
 def main(args=None):

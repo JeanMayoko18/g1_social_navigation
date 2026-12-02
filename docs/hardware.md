@@ -1,122 +1,166 @@
-# Shared hardware for mapping and navigation
+# Hardware and sensor inputs
 
-Use a built workspace on each participating host. For a wired PC, complete the [Ethernet check](network.md). In **each new terminal**, source the [host environment](environment.md). On the PC use Humble; on the robot use Foxy. The examples below place hardware on the G1 and navigation on the PC.
+The navigation system consumes ROS 2 sensor data and TF. Start the hardware
+drivers on their assigned host before starting mapping or navigation.
+Prepare the [host environment](environment.md) in each manual terminal
+and check [Ethernet connectivity](network.md) for a distributed deployment.
 
-**Robot terminal 1 · locomotion.** Use the wired interface for this host (the project G1 uses `eth0`). For the Unitree LOCO backend:
+## Connect a generic mobile base
+
+Use the drivers supplied with the robot. For LiDAR navigation, provide:
+
+| Input or output | What to provide |
+|---|---|
+| Odometry | A `nav_msgs/msg/Odometry` stream and an `odom`-to-base transform consistent with it |
+| LiDAR | A `sensor_msgs/msg/LaserScan` stream and the transform connecting its frame to the robot base |
+| Velocity commands | A base controller connected to the common `/cmd_vel_mux` output, with a compatible command type |
+| RGB-D for camera-based profiles | Color, aligned depth, CameraInfo and the camera mounting transform required by the perception pipeline |
+
+Select `platform:=generic`. Supply `odom_topic` and `scan_topic` when using
+custom topic names. Configure the base frame, footprint and motion limits
+for the physical robot. See [mapping and navigation](navigation.md).
+
+## Start the reference G1 hardware
+
+The reference G1 uses ROS 2 Foxy. From its onboard terminal:
+
 ```bash
-ros2 run rl_sar rl_real_g1_edu23_unitree_loco eth0 --real --control-backend=unitree_loco --max-motion-duration=0.0
+cd ~/g1_ws
+bash scripts/launch_g1_hardware.sh hardware livox dogc
 ```
-Press **0** for Bring Up, wait for the ready posture, then press **1** for Enter Locomotion. Keep this terminal running. For a custom policy or PC-hosted locomotion, use the [locomotion guide](locomotion.md).
 
-**Robot terminal 2 · shared hardware.** Start one hardware instance. Edit the three selections at the top before running. Use `camera=false` for mapping or ordinary navigation and `camera=true` for a social trial. For Livox, source the installed driver overlay first (on the project robot: `source ~/ros2_ws/install/setup.bash`, then `source ~/g1_ws/install/setup.bash`).
+The first selector chooses the LiDAR source. The second chooses odometry.
+Calling `hardware` without selectors uses `livox dogc`.
+
+| LiDAR selector | Input |
+|---|---|
+| `livox` | Livox MID-360 cloud. The reference script starts the Livox driver and selects `/livox/imu`. |
+| `unitree` | Internal Unitree cloud. The reference script selects `/utlidar/imu_livox_mid360`. |
+
+The supplied script also enables the RealSense pipeline and its mounting
+TF. In the reference script, `run_mola_lidar_odometry` and
+`enable_dog_odom_calibration` are both set to `true` for every odometry
+selection. Selecting an odometry source chooses the stream routed to
+navigation. Use the manual launch below to control which producers run.
+
+A stationary perception, goal or speech test can run with locomotion
+stopped. For a physical navigation trial, start one backend using the
+[G1 locomotion guide](locomotion.md).
+
+## Select a G1 odometry source
+
+| Selector | Input to the selector | Producer or trial notes |
+|---|---|---|
+| `dog` | `/dog_odom_2d` | Baseline planar DOG odometry |
+| `dogc` | `/odom_dog_calibrated` | Calibrated DOG used in the project trials to correct underestimated longitudinal velocity |
+| `unitree` | `/odom_unitree` | Unitree mode-state odometry from `rt/odommodestate`. Observed with LOCO. The project did not observe this stream with its custom policy. |
+| `aocf` | `/odom_aocf` | Requires the configured adaptive DOG producer for longitudinal, lateral and yaw-rate correction |
+| `mola` | `/odom_mola_nav` | Requires configured MOLA odometry and its navigation adapter |
+| `dogekf` | `/odom_dog_ekf` | Requires a running DOG EKF. A physical trial recipe is pending. |
+
+The reference navigation interface is `/odom` with `odom → base_footprint`.
+For externally started producers, verify samples on the selected input
+and on `/odom`. In particular, starting MOLA and publishing its adapted
+`/odom_mola_nav` output are separate steps.
+
+## Manual G1 launch for LiDAR-only operation
+
+Use this example for profile A with the reference Livox and calibrated DOG
+configuration. It starts the robot core and LiDAR pipeline, with explicit
+settings for the camera and MOLA. Source the Livox overlay before the
+project overlay.
+
 ```bash
-scan=livox          # livox or unitree
-odom=dogc           # see the source table below
-camera=false        # false for A; true for C or D
-livox_driver=false
-if [ "$scan" = livox ]; then livox_driver=true; fi
-dog_calibration=false
-if [ "$odom" = dogc ]; then dog_calibration=true; fi
+cd ~/g1_ws
+source ~/ros2_ws/install/setup.bash
+source install/setup.bash
 
 ros2 launch rl_sar hardware.launch.py \
-  run_robot_core:=true run_lidar_pipeline:=true \
-  lidar_source:="$scan" enable_livox_driver:="$livox_driver" \
-  scan_target_frame:=base_footprint scan_min_height:=-0.53 scan_max_height:=0.72 \
-  odom_source:="$odom" enable_dog_odom_calibration:="$dog_calibration" \
-  run_realsense_pipeline:="$camera" enable_realsense:="$camera" enable_realsense_tf:="$camera"
+  network_interface:=eth0 \
+  run_robot_core:=true \
+  odom_source:=dogc enable_dog_odom_calibration:=true \
+  imu_input_topic:=/livox/imu \
+  run_lidar_pipeline:=true \
+  lidar_source:=livox enable_livox_driver:=true \
+  run_mola_lidar_odometry:=false \
+  scan_target_frame:=base_footprint \
+  scan_min_height:=-0.53 scan_max_height:=0.72 \
+  run_realsense_pipeline:=false \
+  enable_realsense:=false enable_realsense_tf:=false
 ```
-If a separate driver already supplies the Livox cloud, set `livox_driver=false` before executing the launch. The Livox height limits are in the project G1’s planar frame at pelvis height. Check these limits for your robot. Changing from A to C/D requires RGB-D: stop and restart terminal 2 with `camera=true`, or use the separate camera procedure in [Hardware](hardware.md). Keep the same hardware running when switching between C and D.
 
-| Odometry choice | Selector input | What the robot must supply |
-| --- | --- | --- |
-| `dog` | `/dog_odom_2d` | Baseline planar DOG odometry. |
-| `dogc` | `/odom_dog_calibrated` | Calibrated DOG. This is the project's tested longitudinal correction. |
-| `unitree` | `/odom_unitree` | Unitree mode-state odometry. Observed with LOCO; verify publication with your backend. |
-| `aocf` | `/odom_aocf` | Start the configured adaptive DOG producer first. |
-| `mola` | `/odom_mola_nav` | Start configured MOLA and its navigation adapter first. |
-| `dogekf` | `/odom_dog_ekf` | Requires a running DOG EKF. Listed by the selector; no trial recipe supplied. |
+If an external Livox driver already publishes the cloud, set
+`enable_livox_driver:=false`. The reference scan projection keeps points
+between −0.53 m and +0.72 m in its planar `base_footprint` frame, whose
+origin is at pelvis height on this G1. Recalculate this interval when
+the reference frame or sensor mounting height changes.
 
-In the inspected robot core, automatic startup of the AOCF, MOLA adapter and DOG EKF nodes is commented out. Selecting one routes its input; confirm the producer delivers samples. Either scan choice feeds `/scan`. All odometry choices feed the same `/odom` and `odom → base_footprint` TF.
+## Start the reference sensors independently
 
-**PC · verify the hardware before continuing.** Run each streaming check separately; press Ctrl+C after observing samples. For C/D also check color and aligned depth.
+Use separate terminals for the following components when diagnosing a
+sensor or using an external driver. Each physical driver needs one owner.
+
+**1. Livox driver**, when using an externally started MID-360:
+
+```bash
+ros2 launch livox_ros_driver2 msg_MID360_launch.py
+```
+
+**2. LiDAR conversion**, with the external Livox driver running:
+
+```bash
+ros2 launch rl_sar lidar_pipeline.launch.py \
+  lidar_source:=livox enable_livox_driver:=false \
+  run_mola_lidar_odometry:=false \
+  scan_target_frame:=base_footprint \
+  scan_min_height:=-0.53 scan_max_height:=0.72
+```
+
+For the internal Unitree source, start this conversion directly:
+
+```bash
+ros2 launch rl_sar lidar_pipeline.launch.py \
+  lidar_source:=unitree enable_livox_driver:=false \
+  run_mola_lidar_odometry:=false
+```
+
+**3. RealSense acquisition**, for a camera-enabled profile:
+
+```bash
+ros2 launch realsense2_camera rs_launch.py \
+  enable_color:=true enable_depth:=true \
+  align_depth.enable:=true enable_sync:=false
+```
+
+**4. Robot core and camera mounting TF**, illustrated with Livox and DOGC:
+
+```bash
+ros2 launch rl_sar hardware.launch.py \
+  run_robot_core:=true \
+  run_lidar_pipeline:=false \
+  run_realsense_pipeline:=false \
+  enable_realsense:=false enable_realsense_tf:=true \
+  lidar_source:=livox imu_input_topic:=/livox/imu \
+  odom_source:=dogc enable_dog_odom_calibration:=true
+```
+
+Here the external camera driver owns acquisition and the hardware launch
+owns the mounting transform. For the Unitree LiDAR configuration, select
+`lidar_source:=unitree` and its corresponding IMU input.
+
+## Verify inputs from the navigation host
+
+Run the following checks separately. Replace names and frames for another
+platform. Stop each streaming display with Ctrl+C.
+
 ```bash
 ros2 topic hz /scan
 ros2 topic hz /odom
 ros2 run tf2_ros tf2_echo odom base_footprint
 ```
 
+For camera-enabled profiles, also check RGB, aligned depth and CameraInfo
+on the host that consumes them. See the [camera deployment matrix](camera-deployment.md).
 
-## Alternative sensor bring-up
-
-
-
-Prepare each terminal independently. For external sensor drivers on the project robot, add their overlay before re-sourcing the G1 overlay:
-
-```bash
-source ~/ros2_ws/install/setup.bash
-source ~/g1_ws/install/setup.bash
-```
-
-**1. Livox driver.** Start this terminal only when Livox supplies the scan.
-```bash
-ros2 launch livox_ros_driver2 msg_MID360_launch.py
-```
-
-**2. LiDAR pipeline.** With the external Livox driver running:
-```bash
-ros2 launch rl_sar lidar_pipeline.launch.py \
-  lidar_source:=livox \
-  enable_livox_driver:=false \
-  run_mola_lidar_odometry:=false \
-  scan_target_frame:=base_footprint \
-  scan_min_height:=-0.53 \
-  scan_max_height:=0.72
-```
-
-The Livox conversion keeps cloud points between −0.53 m and +0.72 m in the selected frame. This G1 uses a planar `base_footprint` at pelvis height to avoid projecting scans in a frame that follows pelvis roll and pitch. Recheck the height interval when changing the frame origin or sensor mount. For the internal Unitree source, skip terminal 1 and launch:
-```bash
-ros2 launch rl_sar lidar_pipeline.launch.py \
-  lidar_source:=unitree \
-  enable_livox_driver:=false \
-  run_mola_lidar_odometry:=false
-```
-
-**3. RealSense RGB and aligned depth.** Use this terminal if the camera driver is started independently. When the perception pipeline starts the driver, use that single owner.
-```bash
-ros2 launch realsense2_camera rs_launch.py \
-  enable_color:=true \
-  enable_depth:=true \
-  align_depth.enable:=true \
-  enable_sync:=false
-```
-
-**4. Robot core and camera mounting TF.** Use this example for the Livox setup above. For the Unitree setup, change `lidar_source` to `unitree`.
-```bash
-ros2 launch rl_sar hardware.launch.py \
-  run_robot_core:=true \
-  run_lidar_pipeline:=false \
-  run_realsense_pipeline:=false \
-  enable_realsense:=false \
-  enable_realsense_tf:=true \
-  lidar_source:=livox \
-  odom_source:=dogc \
-  enable_dog_odom_calibration:=true
-```
-
-The parent includes the RealSense child when either the pipeline or the mounting TF is enabled. The camera driver requires both `run_realsense_pipeline` and `enable_realsense`. This split keeps the mounting TF while the external driver owns acquisition.
-
-## Odometry notes
-
-| `odom_source` | Source and scope |
-| --- | --- |
-| `dog` | Baseline Unitree DOG odometry. |
-| `dogc` | Calibrated DOG used in the reported trials. The current correction addresses underestimated longitudinal velocity, Vx. |
-| `aocf` | Adaptive Odom Calibration Framework applied to DOG, covering Vx, Vy and yaw rate Wz. |
-| `unitree` | Uses `rt/odommodestate`. Tested with LOCO. The project observed no publication on this source with its custom policy. |
-| `mola` | Requires a configured, running MOLA odometry source. To start MOLA in the LiDAR pipeline, inspect `run_mola_lidar_odometry` and `mola_config_file`. |
-| `dogekf` | Listed in the launch argument description. Setup and trial results are undocumented. |
-
-The parent forwards the source selection to `robot_core.launch.py`. The exact output topics and TF ownership depend on the child configuration. Before starting navigation, check scan delivery (`ros2 topic hz /scan`), odometry (`ros2 topic list -t`), the transform (`ros2 run tf2_ros tf2_echo odom base_footprint`) and the color/aligned-depth streams in the active camera namespace.
-
-
-For the calibration procedure behind the odometry and locomotion corrections, see [g1_navigation_calibration](https://github.com/JeanMayoko18/g1_navigation_calibration).
+For the methods used in the reference trials, see
+[G1 navigation calibration](https://github.com/JeanMayoko18/g1_navigation_calibration).

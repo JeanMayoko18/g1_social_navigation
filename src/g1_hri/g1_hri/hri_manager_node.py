@@ -952,9 +952,8 @@ class HRIManagerNode(Node):
                         f"your {side} or mine?"
                     ),
                     (
-                        "Excuse me, I didn't receive your answer. "
-                        "Could you please clarify whether you mean "
-                        f"your {side} or mine?"
+                        "Excuse me, "
+                        f"Could you clarify whether you mean your {side} or mine?"
                     ),
                     (
                         "Thank you for your patience. "
@@ -994,7 +993,7 @@ class HRIManagerNode(Node):
 
             prefixes = (
                 "To make sure I respect your instruction, ",
-                "Excuse me, I didn't receive your confirmation. ",
+                "",
                 "Thank you for your patience. ",
             )
 

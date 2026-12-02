@@ -7,6 +7,7 @@ setup(
     version="0.0.0",
     packages=find_packages(),
     data_files=[
+        ("share/" + package_name + "/config", ["config/languages.yaml"]),
         (
             "share/ament_index/resource_index/packages",
             ["resource/" + package_name],

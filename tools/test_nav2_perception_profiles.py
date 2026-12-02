@@ -21,7 +21,7 @@ WS = Path.home() / "g1_ws"
 PROFILE_DIR = (
     WS
     / "src"
-    / "g1_nav2"
+    / "social_nav2"
     / "params"
     / "perception_profiles"
 )
