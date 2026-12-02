@@ -196,22 +196,33 @@ The overview shows the target architecture. Navigation configurations describe h
 
 ```text
 g1_ws/
-├── src/
-│   ├── rl_sar/src/rl_sar/       # Hardware, robot core and sensor launch files
-│   ├── humanoid_nav_bridge/     # Real-robot and simulation bridge launch files
-│   ├── g1_unitree_bridge/       # Includes the front video pipeline
-│   ├── social_nav2/                 # Navigation, localization, mapping and calibration
-│   ├── social_navigation_bringup/       # System launch and configuration
-│   ├── g1_social_perception/    # Person identity and depth fusion
-│   ├── g1_social_costmap/       # Social navigation costmap components
-│   ├── g1_robot_collaboration/  # Navigation and interaction coordination
-│   ├── g1_hri/                  # Human–robot interaction
-│   ├── g1_robot_explainability/ # Robot explanations
-│   └── g1_social_msgs/          # ROS 2 interfaces for the social stack
-├── maps/                       # Map YAML files and occupancy images
-├── scripts/                    # Trial recording and analysis
-├── analysis/                   # Navigation results and figures
-└── tools/                      # Environment and diagnostic utilities
+├── src/                                        # Selected ROS 2 packages
+│   ├── social_navigation_bringup/              # System launch and configuration
+│   ├── social_nav2/                            # Navigation, localization and mapping
+│   ├── cmd_vel_qos_adapter/                    # Velocity command calibration and QoS adaptation
+│   ├── g1_social_common/                       # Shared social navigation resources
+│   ├── g1_social_msgs/                         # ROS 2 interfaces for the social stack
+│   ├── g1_social_perception/                   # Person tracking, depth fusion and social zones
+│   ├── g1_social_costmap/                      # Social costmap plugins
+│   ├── g1_dwb_critics/                         # Project DWB controller critics
+│   ├── g1_robot_collaboration/                 # Navigation and interaction coordination
+│   ├── g1_hri/                                 # Human–robot interaction
+│   ├── g1_robot_explainability/                # Robot explanations and speech
+│   ├── humanoid_nav_bridge/                    # Real-robot and simulation bridge launches
+│   ├── g1_unitree_bridge/                      # Unitree integration and front video pipeline
+│   └── rl_sar/src/rl_sar/                      # Reference G1 hardware and locomotion
+├── docs/                                       # Installation, deployment and operational guides
+├── img/                                        # Documentation figures, research poster and logos
+├── maps/                                       # Map YAML files and occupancy images
+├── scripts/                                    # Public build, launch, transfer and recording scripts
+│   ├── build_packages.sh                       # Build navigation, G1 locomotion or both
+│   ├── launch_g1_hardware.sh                   # Start G1 sensors or locomotion
+│   ├── launch_social_navigation.sh             # Start or inspect a navigation deployment
+│   ├── record_social_trial.sh                  # Record a social navigation trial
+│   └── transfer_pkgs.sh                        # Transfer selected source packages
+├── tools/                                      # Environment and diagnostic utilities
+├── protocol_stationary_person.md               # Stationary-person trial protocol
+└── README.md                                   # Project overview and quick start
 ```
 
 </details>
