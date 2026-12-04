@@ -272,6 +272,16 @@ class PersonSpatialTrackingNode(Node):
         self.retention = float(
             parameter("delete_timeout_sec", 5.0)
         )
+        
+        self.track_loss_grace_sec = float(
+            parameter("track_loss_grace_sec", 1.0)
+        )
+
+        if not 0.0 <= self.track_loss_grace_sec <= self.retention:
+            raise ValueError(
+                "track_loss_grace_sec must be between zero and delete_timeout_sec"
+            )
+        
         self.tf_timeout = float(
             parameter("transform_timeout_sec", 0.05)
         )
@@ -889,13 +899,18 @@ class PersonSpatialTrackingNode(Node):
                 (now_ros_ns - track.stamp_ns) / 1e9,
             )
 
-            if not observed:
-                person.tracking_state = "LOST"
-            elif track.confirmed:
-                # Confirmation belongs to the identity engine.
-                person.tracking_state = "TRACKED"
+            if observed:
+                person.tracking_state = (
+                    "TRACKED" if track.confirmed else "TENTATIVE"
+                )
             else:
-                person.tracking_state = "TENTATIVE"
+                # Compare acquisition times within the same source timeline.
+                gap_sec = (source_ns - track.stamp_ns) / 1e9
+
+                if track.confirmed and 0.0 <= gap_sec <= self.track_loss_grace_sec:
+                    person.tracking_state = "TRACKED"
+                else:
+                    person.tracking_state = "LOST"
 
             for axis, value in zip("xyz", position):
                 setattr(

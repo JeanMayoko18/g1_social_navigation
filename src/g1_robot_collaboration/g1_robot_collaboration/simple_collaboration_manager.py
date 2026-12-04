@@ -96,6 +96,7 @@ from .simple_cd.legacy import (
 
 from .simple_cd.modular.fsm import (
     CollaborationFSMMixin,
+    CollaborationModeClient,
     GoalContextMixin,
     SocialEventsMixin,
     SocialResolutionMixin,
@@ -298,7 +299,9 @@ class ModularCDCollaborationManager(
         Keep functional methods in their owning modules.
     """
 
-    pass
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._mode_coordination = CollaborationModeClient(self)
 
 
 # ============================================================

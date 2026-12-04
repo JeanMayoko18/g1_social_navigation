@@ -1,0 +1,17 @@
+scenario,vmax_m_s,configuration,n_valid,n_trials,median_position_residual_m,median_heading_residual_deg
+Fire doors,0.12,Combined,1,3,0.220,9.94
+Fire doors,0.12,Odom-only,1,3,0.270,4.67
+Fire doors,0.12,Dog,1,3,0.213,7.93
+Fire doors,0.12,g1_nav,3,3,0.224,21.94
+Fire doors,0.30,Combined,4,5,0.222,8.83
+Fire doors,0.30,Odom-only,2,5,0.236,9.16
+Fire doors,0.30,Dog,3,5,0.277,13.21
+Fire doors,0.30,g1_nav,4,5,5.847,28.88
+Office corridor,0.12,Combined,2,3,0.249,4.05
+Office corridor,0.12,Odom-only,2,3,0.433,80.15
+Office corridor,0.12,Dog,2,3,0.304,8.51
+Office corridor,0.12,g1_nav,1,3,4.910,112.85
+Office corridor,0.30,Combined,1,5,0.256,6.61
+Office corridor,0.30,Odom-only,4,5,0.273,71.70
+Office corridor,0.30,Dog,2,5,0.389,4.55
+Office corridor,0.30,g1_nav,4,5,0.210,19.56

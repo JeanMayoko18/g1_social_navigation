@@ -186,7 +186,6 @@ language_*.txt
 # =============================================================================
 /mermaid-diagram.png
 /mic.pgm
-/transfer_test.sh
 
 # Development backups
 /tools/step10f_backups/
@@ -208,6 +207,7 @@ language_*.txt
 /scripts/resultats_hri/
 /navigation_analysis_code_review.zip
 
+/transfer_test.sh
 
 
 # BEGIN managed public repository rules

@@ -25,6 +25,7 @@ import rclpy
 from rclpy.node import Node
 import math
 import time
+import copy
 from collections import OrderedDict
 
 from visualization_msgs.msg import Marker
@@ -300,6 +301,7 @@ class Person3DMarkerNode(Node):
         # Track previously published social-zone marker IDs so stale zones can
         # explicitly be removed from RViz.
         self.previous_social_zone_ids = set()
+        self.displayed_track_namespaces = set()
 
         # Stable RViz marker identity:
         # person_id -> marker_id
@@ -386,63 +388,83 @@ class Person3DMarkerNode(Node):
             marker_array
         )
     
-    def tracked_persons_callback(self, msg: TrackedPersonArray):
+    def tracked_persons_callback(self, msg: TrackedPersonArray) -> None:
+        """Display observed and temporarily retained person tracks in RViz."""
         marker_array = MarkerArray()
+        current_namespaces = set()
 
-        for index, person in enumerate(msg.persons):
-
-            # Visualiser uniquement les personnes actuellement observées.
-            if (
-                person.tracking_state != "TRACKED"
-                or not person.observed_in_current_array
-            ):
+        for person in msg.persons:
+            if person.tracking_state != "TRACKED":
                 continue
 
             x = float(person.position.x)
             y = float(person.position.y)
-
-            if not (
-                math.isfinite(x)
-                and math.isfinite(y)
-            ):
+            if not (math.isfinite(x) and math.isfinite(y)):
                 continue
 
+            # Keep the same RViz identity when the array order changes.
+            namespace = (
+                f"tracked_person_cylinders/{person.tracking_session_id}"
+                f"/{person.id}/{person.identity_generation}"
+            )
+
             marker = Marker()
-
-            marker.header = msg.header
-            marker.ns = "tracked_person_cylinders"
-            marker.id = index
-
+            #marker.header = msg.header
+            marker.ns = namespace
+            marker.id = 0
             marker.type = Marker.CYLINDER
             marker.action = Marker.ADD
 
+            # The stored base-frame position belongs to the last observation.
+            # RViz must transform it at that time, even during the grace period.
+            marker.header = copy.deepcopy(msg.header)
+            marker.header.stamp = person.last_observation_stamp
+            marker.frame_locked = False
+
             marker.pose.position.x = x
             marker.pose.position.y = y
-
-            # Place the cylinder vertically above the navigation plane.
             marker.pose.position.z = (
-                self.visualization_ground_z
-                + self.cylinder_height / 2.0
+                self.visualization_ground_z + self.cylinder_height / 2.0
             )
-
             marker.pose.orientation.w = 1.0
 
             marker.scale.x = self.cylinder_min_diameter
             marker.scale.y = self.cylinder_min_diameter
             marker.scale.z = self.cylinder_height
 
-            marker.color.r = 0.1
-            marker.color.g = 1.0
-            marker.color.b = 0.1
-            marker.color.a = 0.65
+            if person.observed_in_current_array:
+                marker.color.r = 0.1
+                marker.color.g = 1.0
+                marker.color.b = 0.1
+                marker.color.a = 0.65
+            else:
+                marker.color.r = 1.0
+                marker.color.g = 0.55
+                marker.color.b = 0.0
+                marker.color.a = 0.40
 
+            # Expire the display if the tracker stops publishing altogether.
             marker.lifetime.sec = 1
 
             marker_array.markers.append(marker)
+            current_namespaces.add(namespace)
+
+        # Remove lost or absent tracks immediately, including on an empty array.
+        for namespace in sorted(
+            self.displayed_track_namespaces - current_namespaces
+        ):
+            marker = Marker()
+            marker.header = msg.header
+            marker.ns = namespace
+            marker.id = 0
+            marker.action = Marker.DELETE
+            marker_array.markers.append(marker)
+
+        self.displayed_track_namespaces = current_namespaces
 
         if marker_array.markers:
             self.publisher.publish(marker_array)
-            
+
     def social_zones_callback(
         self,
         msg: SocialZoneArray,

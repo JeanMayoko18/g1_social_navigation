@@ -642,6 +642,8 @@ class SocialNavigationDecisionNode(Node):
         self._memory_participants = set()
         self._memory_primary = None
         self._memory_event_key = None
+        self._loss_published_at = {}
+        self._participant_generation = {}
         self._initialize_social_source_buffer()
 
     # ============================================================
@@ -1551,7 +1553,7 @@ class SocialNavigationDecisionNode(Node):
             })
 
         payload = {
-            "version": 1,
+            "version": 2,
             "producer": "social_navigation_decision",
             "evaluation_stamp_ns": now_ros_ns,
             "map_frame": self.map_frame,
@@ -1585,11 +1587,15 @@ class SocialNavigationDecisionNode(Node):
         zone=None,
         force=False,
         explain=False,
+        lost_key=None,
     ):
         """Publish a factual event for its actual participant."""
 
         if event == SOCIAL_EVENT_OBSERVATION_LOST:
-            target_person_id = self.current_person_id
+            if lost_key is None:
+                raise ValueError("OBSERVATION_LOST requires a participant key")
+
+            target_session_id, target_person_id = lost_key
 
         elif event == SOCIAL_EVENT_CLEAR:
             target_person_id = self.cleared_person_id
@@ -1668,6 +1674,8 @@ class SocialNavigationDecisionNode(Node):
         decision.requires_explanation = bool(explain)
 
         self._attach_episode_participants(decision)
+        if event == SOCIAL_EVENT_OBSERVATION_LOST:
+            decision.tracking_session_id = target_session_id
         self.publisher.publish(decision)
 
         self._memory_event_key = key
@@ -2009,7 +2017,7 @@ class SocialNavigationDecisionNode(Node):
         matched = self._paired_evidence_is_fresh()
         status = self._source_pair_status
 
-        self._evaluate_individual_situation(
+        individual_situation = self._evaluate_individual_situation(
             pair=pair,
             matched=matched,
             now=now,
@@ -2066,6 +2074,15 @@ class SocialNavigationDecisionNode(Node):
         )
 
         self.latest_memory_situation = situation
+        
+        active_loss_keys = {
+            (situation.episode_id, key)
+            for key in situation.lost_participants
+        }
+
+        for key in self._loss_published_at.keys() - active_loss_keys:
+            del self._loss_published_at[key]
+
         self._memory_current = current
         self._memory_zones = zones
 
@@ -2088,6 +2105,7 @@ class SocialNavigationDecisionNode(Node):
             self.retired_episode_id = ""
 
             self.cleared_person_ids.clear()
+            self._participant_generation.clear()
             self.cleared_person_id = ""
 
             self.conflicts_detected += 1
@@ -2105,6 +2123,11 @@ class SocialNavigationDecisionNode(Node):
             & set(current)
             & set(zones)
         )
+
+        for key in candidates:
+            self._participant_generation[key] = int(
+                zones[key].identity_generation
+            )
 
         # Newly confirmed episode members, not merely tracks
         # that reappeared after temporary observation loss.
@@ -2149,6 +2172,45 @@ class SocialNavigationDecisionNode(Node):
 
         retired = self.social_situation_evaluator.retired
 
+        reacquired_keys = set()
+
+        if (
+            matched
+            and individual_situation.source_fresh
+            and situation.unresolved
+            and not retired
+            and not new_episode
+        ):
+            for row in individual_situation.participants:
+                if (
+                    row.transition != "OBSERVATION_REACQUIRED"
+                    or not row.observed_now
+                    or row.retired
+                ):
+                    continue
+
+                session_id, person_id, generation = row.key
+                key = (session_id, person_id)
+
+                if key not in candidates:
+                    continue
+
+                zone = zones[key]
+                if (
+                    int(zone.identity_generation) != generation
+                    or row.observation_stamp_ns != pair.key[1]
+                ):
+                    continue
+
+                self._publish_memory_event(
+                    SOCIAL_EVENT_OBSERVATION_REACQUIRED,
+                    source=pair.zones,
+                    zone=zone,
+                    force=True,
+                    explain=False,
+                )
+                reacquired_keys.add(key)
+
         # ---------------------------------------------------------
         # Report newly confirmed participants independently.
         #
@@ -2176,74 +2238,72 @@ class SocialNavigationDecisionNode(Node):
                     EPISODE_OBSERVATION_LOST
                 )
 
-                self._publish_memory_event(
-                    SOCIAL_EVENT_OBSERVATION_LOST
-                )
+                for person_key in situation.lost_participants:
+                    publication_key = (situation.episode_id, person_key)
+                    last_publication = self._loss_published_at.get(
+                        publication_key
+                    )
+
+                    if (
+                        last_publication is not None
+                        and now - last_publication < self.state_refresh_period_sec
+                    ):
+                        continue
+
+                    if last_publication is None:
+                        generation = self._participant_generation.get(person_key)
+
+                        if generation is not None:
+                            session_id, person_id = person_key
+                            self.individual_social_evaluator.confirm_observation_loss(
+                                (session_id, person_id, generation),
+                                now_monotonic=now,
+                            )
+                            
+                    self._publish_memory_event(
+                        SOCIAL_EVENT_OBSERVATION_LOST,
+                        lost_key=person_key,
+                        force=True,
+                    )
+                    self._loss_published_at[publication_key] = now
 
             elif (
                 situation.observation_status == "OBSERVED"
                 and not retired
             ):
-                was_lost = (
-                    self.episode_state
-                    == EPISODE_OBSERVATION_LOST
-                )
+                self._set_episode_state(EPISODE_CONFLICT)
 
-                self._set_episode_state(
-                    EPISODE_CONFLICT
-                )
-
-                if self._memory_primary in candidates:
-                    event = (
-                        SOCIAL_EVENT_OBSERVATION_REACQUIRED
-                        if was_lost and not new_episode
-                        else SOCIAL_EVENT_INTRUSION_CONFIRMED
+                if (
+                    self._memory_primary in candidates
+                    and self._memory_primary not in reacquired_keys
+                    and (new_episode or not additions)
+                ):
+                    self._publish_memory_event(
+                        SOCIAL_EVENT_INTRUSION_CONFIRMED,
+                        source=pair.zones,
+                        zone=zones[self._memory_primary],
+                        force=new_episode,
+                        explain=new_episode,
                     )
-
-                    # New participants have already received
-                    # individual intrusion events above.
-                    # Do not generate a redundant forced
-                    # primary intrusion just for that change.
-                    if (
-                        not additions
-                        or new_episode
-                        or was_lost
-                    ):
-                        self._publish_memory_event(
-                            event,
-                            source=pair.zones,
-                            zone=zones[self._memory_primary],
-                            force=(
-                                new_episode
-                                or was_lost
-                            ),
-                            explain=new_episode,
-                        )
 
             # TEMPORARILY_MISSING deliberately preserves
             # the episode without claiming clearance.
 
-        elif situation.episode_id:
-            self._set_episode_state(
-                EPISODE_CLEARED
+        elif situation.episode_id and self._memory_clear_is_current():
+            self._set_episode_state(EPISODE_CLEARED)
+
+            clear_source = (
+                situation.episode_id,
+                pair.key,
             )
 
-            if self._memory_clear_is_current():
-                clear_source = (
-                    situation.episode_id,
-                    pair.key,
+            if clear_source != self._last_clear_source:
+                self._publish_memory_event(
+                    SOCIAL_EVENT_CLEAR,
+                    source=pair.persons,
+                    force=(situation.transition == "CLEAR"),
                 )
-
-                if clear_source != self._last_clear_source:
-                    self._publish_memory_event(
-                        SOCIAL_EVENT_CLEAR,
-                        source=pair.persons,
-                        force=(
-                            situation.transition == "CLEAR"
-                        ),
-                    )
-
-                    self._last_clear_source = clear_source
+                self._last_clear_source = clear_source
 
         # ---------------------------------------------------------
         # Publish factual situation diagnostics.
@@ -2424,7 +2484,7 @@ class SocialNavigationDecisionNode(Node):
             not new_pair
             and now - self._individual_last_publication < 0.20
         ):
-            return
+            return result
 
         payload = {
             "version": 1,
@@ -2452,6 +2512,7 @@ class SocialNavigationDecisionNode(Node):
         )
 
         self._individual_last_publication = now
+        return result
         
     def _social_memory_snapshot(self):
         """Provide a consistent immutable view to the future evaluator."""

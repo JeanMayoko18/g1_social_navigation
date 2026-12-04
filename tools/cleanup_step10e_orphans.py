@@ -5,16 +5,16 @@ Step 10E - Remove confirmed orphaned legacy architecture files.
 Confirmed architecture
 ----------------------
 
-g1_social_bringup/system.launch.py
+social_navigation_bringup/system.launch.py
     -> current system orchestrator
 
-g1_social_bringup/navigation.launch.py
+social_navigation_bringup/navigation.launch.py
     -> owns NavigationGoalGate lifecycle
 
-g1_nav2/navigation_goal_gate_node.py
+social_nav2/navigation_goal_gate_node.py
     -> current gate implementation
 
-g1_social_bringup/speech.launch.py
+social_navigation_bringup/speech.launch.py
     -> owns the single PiperTTSNode
 
 g1_robot_explainability/tts_node.py
@@ -89,28 +89,28 @@ def compile_file(path: Path) -> None:
 
 system_launch = (
     SRC
-    / "g1_social_bringup"
+    / "social_navigation_bringup"
     / "launch"
     / "system.launch.py"
 )
 
 navigation_launch = (
     SRC
-    / "g1_social_bringup"
+    / "social_navigation_bringup"
     / "launch"
     / "navigation.launch.py"
 )
 
 active_gate = (
     SRC
-    / "g1_nav2"
-    / "g1_nav2"
+    / "social_nav2"
+    / "social_nav2"
     / "navigation_goal_gate_node.py"
 )
 
 speech_launch = (
     SRC
-    / "g1_social_bringup"
+    / "social_navigation_bringup"
     / "launch"
     / "speech.launch.py"
 )
@@ -155,7 +155,7 @@ require(
 
 legacy_social_system = (
     SRC
-    / "g1_social_bringup"
+    / "social_navigation_bringup"
     / "launch"
     / "social_system.launch.py"
 )
@@ -193,7 +193,7 @@ delete_file(legacy_speech_backend)
 
 social_decision = (
     SRC
-    / "g1_social_bringup"
+    / "social_navigation_bringup"
     / "launch"
     / "social_decision.launch.py"
 )
@@ -216,7 +216,7 @@ compile_file(social_decision)
 
 print(
     "[PATCH] "
-    "src/g1_social_bringup/launch/social_decision.launch.py"
+    "src/social_navigation_bringup/launch/social_decision.launch.py"
 )
 
 
@@ -309,7 +309,7 @@ require(
 
 require(
     active_gate.is_file(),
-    "Active g1_nav2 gate was accidentally removed.",
+    "Active social_nav2 gate was accidentally removed.",
 )
 
 require(
@@ -351,7 +351,7 @@ print("[PASS] legacy SpeechBackend removed")
 print("[PASS] stale perception.launch.py documentation corrected")
 print("[PASS] current system.launch.py preserved")
 print("[PASS] current navigation.launch.py preserved")
-print("[PASS] active g1_nav2 NavigationGoalGate preserved")
+print("[PASS] active social_nav2 NavigationGoalGate preserved")
 print("[PASS] speech.launch.py preserved")
 print("[PASS] Piper implementation preserved")
 print("[PASS] critical launch Python syntax")

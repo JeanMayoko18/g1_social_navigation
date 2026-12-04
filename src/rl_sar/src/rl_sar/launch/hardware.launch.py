@@ -273,7 +273,7 @@ def generate_launch_description():
         ),
 
         launch_arguments={
-            # Start the driver only when both pipeline and driver are enabled.
+            # Start the driver only when both switches are enabled.
             "enable_realsense": PythonExpression([
                 "'",
                 run_realsense_pipeline,
@@ -281,12 +281,13 @@ def generate_launch_description():
                 enable_realsense,
                 "'.lower() in ('true', '1')",
             ]),
-
-            # Mounting TF is independent of camera acquisition.
             "enable_realsense_tf": enable_realsense_tf,
+            "realsense_launch_profile": LaunchConfiguration(
+                "realsense_launch_profile"
+            ),
         }.items(),
     )
-
+    
     # ========================================================
     # PUBLIC HARDWARE LAUNCH INTERFACE
     # ========================================================
@@ -488,6 +489,12 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "enable_realsense",
             default_value="true",
+        ),
+
+        DeclareLaunchArgument(
+            "realsense_launch_profile",
+            default_value="existing",
+            choices=["existing", "manual_aligned"],
         ),
 
         DeclareLaunchArgument(

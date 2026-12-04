@@ -6,7 +6,7 @@ real_robot_amcl_localization.launch.py.
 Architecture after migration
 ----------------------------
 
-g1_social_bringup/system.launch.py
+social_navigation_bringup/system.launch.py
     |
     +-- owns social orchestration
     +-- owns explainability
@@ -17,7 +17,7 @@ g1_social_bringup/system.launch.py
             |
             +-- owns NavigationGoalGate policy and lifecycle
             |
-            +-- g1_nav2 launches
+            +-- social_nav2 launches
                     |
                     +-- own Nav2 / localization
                     +-- do NOT launch the social system
@@ -60,7 +60,7 @@ WORKSPACE = Path.home() / "g1_ws"
 TARGET = (
     WORKSPACE
     / "src"
-    / "g1_nav2"
+    / "social_nav2"
     / "launch"
     / "real_robot_amcl_localization.launch.py"
 )

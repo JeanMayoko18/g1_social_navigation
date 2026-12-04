@@ -1,0 +1,30 @@
+--- a/src/g1_social_bringup/launch/system.launch.py
++++ b/src/g1_social_bringup/launch/system.launch.py
+@@ -341,7 +341,9 @@
+ 
+     # Remote RGB is required by either YOLO inference
+     # or person appearance extraction.
++    image_roles_enabled = plan.camera_obstacles or plan.social_navigation
+     remote_rgb_required = (
++        image_roles_enabled and
+         (
+             vision_is_local
+             or social_perception_is_local
+@@ -350,7 +352,7 @@
+     )
+ 
+     remote_depth_required = (
+-        social_perception_is_local
++        image_roles_enabled and social_perception_is_local
+         and plan.host != camera_host
+     )
+ 
+@@ -444,7 +446,7 @@
+     # ---------------------------------------------------------
+     # IMAGE TRANSPORT
+     # ---------------------------------------------------------
+-    if camera_transport == "compressed":
++    if image_roles_enabled and camera_transport == "compressed":
+ 
+         if plan.host == "robot":
+             actions.append(

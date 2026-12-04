@@ -20,6 +20,7 @@ class SocialSituation:
     missing: Tuple[PersonKey, ...]
     evidence_stamp_ns: int
     transition: str
+    lost_participants: Tuple[PersonKey, ...] = ()
 
 
 class SocialSituationEvaluator:
@@ -102,6 +103,7 @@ class SocialSituationEvaluator:
         self._last_received = None
 
         self._missing_since = None
+        self._missing_since_by_key = {}
         self._was_observed = False
         self._loss_reported = False
 
@@ -357,6 +359,7 @@ class SocialSituationEvaluator:
         # ------------------------------------------------------------
         # 5. Active unresolved episode
         # ------------------------------------------------------------
+        lost_participants = ()
 
         if self.unresolved:
             clearance = "NOT_CONFIRMED"
@@ -364,6 +367,7 @@ class SocialSituationEvaluator:
             if observed:
                 observation = "OBSERVED"
                 self._missing_since = None
+                self._missing_since_by_key = {}
 
                 if (
                     self._loss_reported
@@ -408,50 +412,75 @@ class SocialSituationEvaluator:
                 else:
                     self._clear_start = None
                     self._clear_count = 0
+            elif (
+                observed_now
+                and self._loss_reported
+                and not self.retired
+            ):
+                # Current geometry is available again. The evaluator is
+                # waiting for enough distinct frames to confirm reacquisition.
+                observation = "REACQUIRING"
+
+                # A visible participant is no longer continuously missing.
+                self._missing_since = None
+                self._missing_since_by_key = {}
+
+                # Reacquisition alone does not establish clearance.
+                self._clear_start = None
+                self._clear_count = 0
 
             else:
                 self._clear_start = None
                 self._clear_count = 0
 
-                starts = [
-                    person.missing_since_monotonic
-                    for key, person in records.items()
+                # A participant who returned no longer has an active absence.
+                for key in self._missing_since_by_key.keys() - missing:
+                    del self._missing_since_by_key[key]
+
+                # Each missing participant keeps their own absence start time.
+                for key in missing:
+                    record = records.get(key)
+                    since = self._missing_since_by_key.get(key, now_monotonic)
+
                     if (
-                        key in missing
-                        and person.missing_since_monotonic is not None
+                        record is not None
+                        and record.missing_since_monotonic is not None
+                    ):
+                        since = min(since, record.missing_since_monotonic)
+
+                    self._missing_since_by_key[key] = since
+
+                source_grace_elapsed = (
+                    not matched
+                    and unavailable_since_monotonic is not None
+                    and now_monotonic - unavailable_since_monotonic
+                    >= self.missing_grace
+                )
+
+                source_lost = (
+                    evidence_status == "STALE" or source_grace_elapsed
+                )
+
+                lost_keys = []
+
+                for key in sorted(missing):
+                    record = records.get(key)
+                    observation_expired = (
+                        record is not None and record.observation_expired
                     )
-                ]
-
-                if unavailable_since_monotonic is not None:
-                    starts.append(unavailable_since_monotonic)
-
-                since = (
-                    min(starts)
-                    if starts
-                    else now_monotonic
-                )
-
-                self._missing_since = (
-                    since
-                    if self._missing_since is None
-                    else min(self._missing_since, since)
-                )
-
-                expired = bool(
-                    evidence_status == "STALE"
-                    or any(
-                        key in records
-                        and records[key].observation_expired
-                        for key in missing
+                    missing_duration = (
+                        now_monotonic - self._missing_since_by_key[key]
                     )
-                )
 
-                lost = bool(
-                    expired
-                    or (
-                        now_monotonic - self._missing_since
-                    ) >= self.missing_grace
-                )
+                    if (
+                        source_lost
+                        or observation_expired
+                        or missing_duration >= self.missing_grace
+                    ):
+                        lost_keys.append(key)
+
+                lost_participants = tuple(lost_keys)
+                lost = bool(lost_participants)
 
                 observation = (
                     "LOST"
@@ -495,6 +524,7 @@ class SocialSituationEvaluator:
             clearance,
             tuple(sorted(self.participants)),
             tuple(sorted(missing)),
+            lost_participants,
         )
 
         if signature != self._last_signature:
@@ -511,6 +541,7 @@ class SocialSituationEvaluator:
             missing=tuple(sorted(missing)),
             evidence_stamp_ns=evidence_stamp,
             transition=transition,
+            lost_participants=lost_participants,
         )
 
 

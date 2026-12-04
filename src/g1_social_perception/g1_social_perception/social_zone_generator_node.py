@@ -530,7 +530,9 @@ class SocialZoneGeneratorNode(Node):
                     "NO_CURRENT_OBSERVATION",
                 )
                 continue
-
+            # Count every current observation before applying zone filters.
+            observed_count += 1
+            
             if tracking_state != "TRACKED":
                 all_current_tracked = False
                 staged_filtered += 1
