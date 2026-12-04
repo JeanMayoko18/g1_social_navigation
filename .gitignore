@@ -208,3 +208,43 @@ language_*.txt
 /navigation_analysis_code_review.zip
 
 /transfer_test.sh
+
+
+# BEGIN managed public repository rules
+# Local research paths
+/g1_navigation_analysis
+/launch_archive
+/nav_compare
+/analyze_rotation_bag.py
+/base_footprint
+/inject_offline_social.sh
+/offline_ros_env.sh
+/start_offline_hri.sh
+/tracked_speech.sh
+/transfer_pkgs.sh
+/watch_offline_hri.sh
+/yolo_latency_sources.txt
+# Public scripts
+!/scripts/
+/scripts/*
+!/scripts/build_packages.sh
+!/scripts/launch_g1_hardware.sh
+!/scripts/launch_social_navigation.sh
+!/scripts/transfer_pkgs.sh
+!/scripts/record_social_trial.sh
+# Public documentation images
+!/img/
+/img/*
+!/img/architecture/
+/img/architecture/*
+!/img/logos/
+/img/logos/*
+!/img/g1_23dof.png
+!/img/architecture/system-overview.png
+!/img/architecture/navigation.png
+!/img/architecture/social-navigation.svg
+!/img/architecture/social-navigation-poster.png
+!/img/logos/ule.png
+!/img/logos/logo-sweet.png
+!/img/logos/robotica.png
+# END managed public repository rules
