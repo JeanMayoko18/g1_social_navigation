@@ -18,6 +18,7 @@ Optional:
 No acquisition, YOLO bringup, Nav2 or social decision
 process is started here.
 """
+from g1_social_common.dialogue_texts import DEFAULT_DIALOGUE_LANGUAGE, supported_languages
 
 import os
 
@@ -111,15 +112,20 @@ def generate_launch_description():
 
         DeclareLaunchArgument(
             "language",
-            default_value="en",
-            choices=["en", "es"],
+            default_value=DEFAULT_DIALOGUE_LANGUAGE,
+            choices=supported_languages(),
         ),
 
         DeclareLaunchArgument(
             "enable_benchmark",
             default_value="false",
         ),
-
+        DeclareLaunchArgument(
+            "enable_social_zones",
+            default_value="true",
+            choices=["true", "false"],
+            description="Start the social zone generator for tracked persons.",
+        ),
         DeclareLaunchArgument(
             "benchmark_ablation",
             default_value="false",
@@ -309,6 +315,7 @@ def generate_launch_description():
             package="g1_social_perception",
             executable="social_zone_generator",
             name="social_zone_generator",
+            condition=IfCondition(LaunchConfiguration("enable_social_zones")),
             output="screen",
             parameters=[
                 LaunchConfiguration("config_file"),

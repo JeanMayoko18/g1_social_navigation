@@ -2,6 +2,7 @@ from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
     ExecuteProcess,
+    OpaqueFunction,
 )
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
@@ -72,6 +73,29 @@ def generate_launch_description():
         ),
     )
 
+    def select_realsense_launch(context):
+        profile = LaunchConfiguration("realsense_launch_profile").perform(context)
+
+        if profile == "existing":
+            return [realsense_launch]
+
+        return [
+            ExecuteProcess(
+                cmd=[
+                    "ros2",
+                    "launch",
+                    "realsense2_camera",
+                    "rs_launch.py",
+                    "enable_color:=true",
+                    "enable_depth:=true",
+                    "align_depth.enable:=true",
+                    "enable_sync:=false",
+                ],
+                condition=IfCondition(enable_realsense),
+                output="screen",
+            )
+        ]
+    
     # ========================================================
     # G1 CAMERA FRAME -> REALSENSE ROOT
     # ========================================================
@@ -106,6 +130,13 @@ def generate_launch_description():
             default_value="true",
         ),
 
-        realsense_launch,
+        DeclareLaunchArgument(
+            "realsense_launch_profile",
+            default_value="existing",
+            choices=["existing", "manual_aligned"],
+            description="Select the RealSense driver launch configuration.",
+        ),
+
+        OpaqueFunction(function=select_realsense_launch),
         d435_to_camera_link_tf,
     ])

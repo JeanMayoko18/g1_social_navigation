@@ -5,7 +5,7 @@ Step 10 - Remove legacy social ownership from g1_bringup.launch.py.
 Target architecture
 -------------------
 
-g1_social_bringup/system.launch.py
+social_navigation_bringup/system.launch.py
     |
     +-- owns profile / deployment / interaction policy
     +-- owns social perception
@@ -19,7 +19,7 @@ g1_social_bringup/system.launch.py
             +-- owns NavigationGoalGate
             +-- resolves whether the gate is enabled
             |
-            +-- g1_nav2/g1_bringup.launch.py
+            +-- social_nav2/g1_bringup.launch.py
                     |
                     +-- owns Nav2 / SLAM
                     +-- owns Nav2 action remapping
@@ -28,10 +28,10 @@ g1_social_bringup/system.launch.py
 Important invariants
 --------------------
 
-1. perception_profile remains in g1_nav2 because it selects the Nav2
+1. perception_profile remains in social_nav2 because it selects the Nav2
    costmap configuration A/B/C/D.
 
-2. enable_navigation_goal_gate remains in g1_nav2 because the Nav2
+2. enable_navigation_goal_gate remains in social_nav2 because the Nav2
    launch helpers use it to atomically remap NavigateToPose.
 
 3. NavigationGoalGate itself is NOT launched here.
@@ -67,7 +67,7 @@ WORKSPACE = Path.home() / "g1_ws"
 TARGET = (
     WORKSPACE
     / "src"
-    / "g1_nav2"
+    / "social_nav2"
     / "launch"
     / "g1_bringup.launch.py"
 )

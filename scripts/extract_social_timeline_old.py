@@ -623,10 +623,10 @@ if __name__ == "__main__":
  python3 ./scripts/extract_social_timeline_old.py /home/jean/g1_ws/experiments/restaurant_social_awareness/technical/D/S1a/technical_D_S1a_R13/navigation
 
  python3 ~/g1_ws/scripts/extract_social_timeline_old.py \
-  ~/g1_ws/experiments/restaurant_social_awareness/participant/D/S1a/participant_D_S1a_R02/navigation
+  ~/g1_ws/experiments/restaurant_social_awareness/technical/D/S1b/technical_D_S1b_R02/navigation
 
 python3 ~/g1_ws/scripts/extract_social_timeline_old.py \
-~/g1_ws/experiments/restaurant_social_awareness/technical/D/S1a/technical_D_S1a_R13/navigation \
+  ~/g1_ws/experiments/restaurant_social_awareness/technical/D/S1b/technical_D_S1b_R02/navigation \
 --compact-grids
 ===========================================================================
 python3 - <<'PY'
@@ -635,7 +635,7 @@ from pathlib import Path
 
 root = Path.home() / (
     "g1_ws/experiments/restaurant_social_awareness/"
-    "participant/D/S1a/participant_D_S1a_R02/navigation"
+    "technical/D/S1b/technical_D_S1b_R02/navigation"
 )
 
 source = root / "social_timeline_R02.jsonl"
@@ -765,5 +765,143 @@ if missing:
     )
 PY
 
+**************************EXTRACT OF Nov 28********************
+trial_dir="$HOME/g1_ws/experiments/restaurant_social_awareness/technical/D/S1b/technical_D_S1b_R02/navigation"
+
+python3 - "$trial_dir/social_timeline_R02.jsonl" <<'PY'
+import gzip
+import json
+import sys
+from pathlib import Path
+
+source = Path(sys.argv[1])
+output = source.with_name("perception_R01.jsonl.gz")
+
+topics = {
+    "/yolo/detections",
+    "/social_perception/detections_source",
+    "/social_perception/detections_3d",
+    "/social_perception/detections_3d_odom",
+    "/social_perception/detections_identified_odom",
+    "/social_perception/tracked_persons_odom",
+    "/social_perception/tracked_persons",
+    "/social_perception/social_zones",
+    "/social_navigation/observation_health",
+    "/social_navigation/decision",
+    "/social_navigation/navigation_state",
+    "/parameter_events",
+}
+
+nodes = {
+    "image_ingress",
+    "person_yolo_track_source",
+    "person_detection_source",
+    "person_depth_fusion",
+    "person_frame_transform",
+    "person_yolo_identity",
+    "person_spatial_tracking",
+    "social_zone_generator",
+    "social_navigation_decision",
+}
+
+count = 0
+with source.open(encoding="utf-8") as src, gzip.open(
+    output, "wt", encoding="utf-8"
+) as dst:
+    for line in src:
+        row = json.loads(line)
+        topic = row["topic"]
+        if topic == "/rosout":
+            if row["msg"].get("name") not in nodes:
+                continue
+        elif topic not in topics:
+            continue
+        dst.write(line)
+        count += 1
+
+print(f"Saved {count} messages to {output}")
+PY
+************************************************************
+cd ~/g1_ws
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+
+python3 - <<'PY'
+from pathlib import Path
+import sqlite3
+from statistics import median
+
+from rclpy.serialization import deserialize_message
+from rosidl_runtime_py.utilities import get_message
+
+bag = Path.home() / (
+    "g1_ws/experiments/restaurant_social_awareness/technical/D/S1b/"
+    "technical_D_S1b_R01/navigation"
+)
+files = sorted(bag.glob("*.db3"))
+if not files:
+    raise SystemExit(f"No database found in {bag}")
+
+bounds = []
+ages = []
+positive_times = []
+spatial = []
+rgb_clock = []
+total = 0
+
+for path in files:
+    with sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True) as db:
+        first, last = db.execute(
+            "SELECT MIN(timestamp), MAX(timestamp) FROM messages"
+        ).fetchone()
+        if first is None:
+            continue
+        bounds.extend((first, last))
+
+        for name in ("/yolo/detections", "/rosout"):
+            topic = db.execute(
+                "SELECT id, type FROM topics WHERE name = ?", (name,)
+            ).fetchone()
+            if topic is None:
+                continue
+            topic_id, type_name = topic
+            msg_type = get_message(type_name)
+            for received, data in db.execute(
+                "SELECT timestamp, data FROM messages "
+                "WHERE topic_id = ? ORDER BY timestamp", (topic_id,)
+            ):
+                msg = deserialize_message(data, msg_type)
+                if name == "/rosout":
+                    if msg.name == "person_spatial_tracking" and "[SPATIAL] accepted=" in msg.msg:
+                        spatial.append((received, msg.msg))
+                    if "[RGB CLOCK]" in msg.msg:
+                        rgb_clock.append((received, msg.msg))
+                    continue
+
+                total += 1
+                if any(d.class_name.strip().lower() == "person" for d in msg.detections):
+                    stamp = msg.header.stamp
+                    source = stamp.sec * 1_000_000_000 + stamp.nanosec
+                    ages.append((received - source) / 1e9)
+                    positive_times.append(received)
+
+if not bounds:
+    raise SystemExit("No recorded messages")
+
+start = min(bounds)
+print(f"Bag duration: {(max(bounds) - start) / 1e9:.2f} s")
+print(f"YOLO arrays: {total} | arrays with person: {len(ages)}")
+if ages:
+    print(f"Person age at recorder, min/median/max: "
+          f"{min(ages):.3f} / {median(ages):.3f} / {max(ages):.3f} s")
+    print(f"First/last array with person: "
+          f"{(min(positive_times)-start)/1e9:.2f} / "
+          f"{(max(positive_times)-start)/1e9:.2f} s")
+for label, entries in (("Spatial", spatial), ("RGB clock", rgb_clock)):
+    print(f"{label} records: {len(entries)}")
+    if entries:
+        for timestamp, line in (min(entries), max(entries)):
+            print(f"  t={(timestamp-start)/1e9:.2f} s  {line}")
+PY
 
 """

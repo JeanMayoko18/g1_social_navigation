@@ -307,7 +307,18 @@ class IndividualSocialEvaluator:
             now_monotonic,
             transitions,
         )
-    
+
+    def confirm_observation_loss(self, key, *, now_monotonic):
+        """Apply an episode-confirmed loss to an active individual conflict."""
+        record = self._records.get(key)
+
+        if record is None or record.retired or not record.unresolved:
+            return
+
+        self._missing(record, now_monotonic)
+        record.loss_reported = True
+        record.observation = "LOST"
+
     def _missing(self, record, now):
         if record.missing_since is None:
             record.missing_since = now

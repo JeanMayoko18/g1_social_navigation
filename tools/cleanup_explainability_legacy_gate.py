@@ -6,13 +6,13 @@ g1_robot_explainability.
 Final ownership
 ---------------
 
-g1_social_bringup/system.launch.py
+social_navigation_bringup/system.launch.py
     |
     +-- navigation.launch.py
             |
-            +-- g1_nav2/navigation_goal_gate_node.py
+            +-- social_nav2/navigation_goal_gate_node.py
             |
-            +-- g1_nav2/g1_bringup.launch.py
+            +-- social_nav2/g1_bringup.launch.py
                     |
                     +-- Nav2 action remapping
 
@@ -67,15 +67,15 @@ LEGACY_GATE_FILE = (
 ACTIVE_GATE_FILE = (
     WS
     / "src"
-    / "g1_nav2"
-    / "g1_nav2"
+    / "social_nav2"
+    / "social_nav2"
     / "navigation_goal_gate_node.py"
 )
 
 NAVIGATION_LAUNCH = (
     WS
     / "src"
-    / "g1_social_bringup"
+    / "social_navigation_bringup"
     / "launch"
     / "navigation.launch.py"
 )
@@ -543,7 +543,7 @@ def validate_active_gate_boundary() -> None:
     require(
         ACTIVE_GATE_FILE.is_file(),
         (
-            "Active g1_nav2 NavigationGoalGate implementation "
+            "Active social_nav2 NavigationGoalGate implementation "
             "is missing."
         ),
     )
@@ -558,11 +558,11 @@ def validate_active_gate_boundary() -> None:
     )
 
     require(
-        'package="g1_nav2"' in navigation_text
+        'package="social_nav2"' in navigation_text
         and 'executable="navigation_goal_gate"' in navigation_text,
         (
             "navigation.launch.py does not appear to launch "
-            "the g1_nav2 NavigationGoalGate."
+            "the social_nav2 NavigationGoalGate."
         ),
     )
 
@@ -727,7 +727,7 @@ def main() -> None:
     print("[PASS] explainability gate deployment logging removed")
     print("[PASS] old explainability gate entrypoint removed")
     print("[PASS] old explainability gate source removed")
-    print("[PASS] g1_nav2 gate implementation preserved")
+    print("[PASS] social_nav2 gate implementation preserved")
     print("[PASS] navigation.launch.py remains gate owner")
     print("[PASS] explanation_node preserved")
     print("[PASS] Piper entrypoint preserved")

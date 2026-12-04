@@ -62,7 +62,7 @@ EXPLAINABILITY_LAUNCH = (
 SYSTEM_LAUNCH = (
     WS
     / "src"
-    / "g1_social_bringup"
+    / "social_navigation_bringup"
     / "launch"
     / "system.launch.py"
 )
@@ -70,7 +70,7 @@ SYSTEM_LAUNCH = (
 SPEECH_LAUNCH = (
     WS
     / "src"
-    / "g1_social_bringup"
+    / "social_navigation_bringup"
     / "launch"
     / "speech.launch.py"
 )
@@ -120,8 +120,8 @@ This launch does NOT own:
 - navigation announcements;
 - NavigationGoalGate.
 
-Speech is owned by g1_social_bringup/speech.launch.py.
-Navigation execution is owned by g1_social_bringup/navigation.launch.py.
+Speech is owned by social_navigation_bringup/speech.launch.py.
+Navigation execution is owned by social_navigation_bringup/navigation.launch.py.
 """
 
 import os

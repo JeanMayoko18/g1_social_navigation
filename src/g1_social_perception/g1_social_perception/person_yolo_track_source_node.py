@@ -21,6 +21,7 @@ import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Image
 from yolo_msgs.msg import Detection, DetectionArray
+from std_srvs.srv import SetBool
 
 from g1_qos_manager.profiles import reliable_qos
 from g1_qos_manager.resolver import resolve_subscription_qos
@@ -120,6 +121,7 @@ class PersonYoloTrackSourceNode(Node):
             "image_size": 640,
             "jpeg_quality": 90,
             "maximum_processing_hz": 10.0,
+            "start_inference_enabled": True,
             "worker_timeout_sec": 30.0,
         }
 
@@ -223,6 +225,19 @@ class PersonYoloTrackSourceNode(Node):
 
         self.stats_lock = threading.Lock()
 
+        self.inference_lock = threading.Lock()
+        self.inference_enabled = bool(
+            self.get_parameter("start_inference_enabled").value
+        )
+        self.inference_generation = 0
+        self.activation_stamp_ns = 0
+
+        self.inference_service = self.create_service(
+            SetBool,
+            "~/set_inference_enabled",
+            self.set_inference_enabled,
+        )
+
         self.publisher = self.create_publisher(
             DetectionArray,
             self.output_topic,
@@ -271,13 +286,74 @@ class PersonYoloTrackSourceNode(Node):
         with self.stats_lock:
             self.stats[name] += value
 
+    def set_inference_enabled(self, request, response):
+        requested = bool(request.data)
+
+        with self.inference_lock:
+            if requested != self.inference_enabled:
+                self.inference_generation += 1
+                self.inference_enabled = requested
+
+                if requested:
+                    self.activation_stamp_ns = self.get_clock().now().nanoseconds
+                    self.last_accepted_at = None
+
+                # The queue holds at most one pending image.
+                try:
+                    self.frames.get_nowait()
+                except queue.Empty:
+                    pass
+
+            state = "ACTIVE" if self.inference_enabled else "STANDBY"
+            generation = self.inference_generation
+
+        response.success = True
+        response.message = f"{state} generation={generation}"
+        self.get_logger().info(f"[YOLO INFERENCE] {response.message}")
+        return response
+    
     def image_callback(self, msg):
         self.increment("received")
 
+        with self.inference_lock:
+            if not self.inference_enabled:
+                return
+
+            generation = self.inference_generation
+            activation_stamp_ns = self.activation_stamp_ns
+
         try:
-            stamp_ns = image_stamp_ns(
-                msg.header.stamp
+            stamp_ns = image_stamp_ns(msg.header.stamp)
+
+            stamp_ns = image_stamp_ns(msg.header.stamp)
+
+            # ============================================================
+            # RGB SOURCE AGE AT YOLO INPUT
+            # ============================================================
+
+            received_ns = self.get_clock().now().nanoseconds
+            image_age_ms = (received_ns - stamp_ns) / 1_000_000.0
+
+            self.get_logger().info(
+                f"[RGB CLOCK] topic={self.image_topic} "
+                f"image_ns={stamp_ns} ros_now_ns={received_ns} "
+                f"age_ms={image_age_ms:.1f}",
+                throttle_duration_sec=2.0,
             )
+            
+            received_ns = self.get_clock().now().nanoseconds
+            image_age_ms = (received_ns - stamp_ns) / 1_000_000.0
+
+            self.get_logger().info(
+                f"[RGB CLOCK] topic={self.image_topic} "
+                f"image_ns={stamp_ns} ros_now_ns={received_ns} "
+                f"age_ms={image_age_ms:.1f}",
+                throttle_duration_sec=2.0,
+            )
+
+            if stamp_ns <= activation_stamp_ns:
+                self.increment("dropped")
+                return
 
             if not str(msg.header.frame_id).strip():
                 raise ValueError("EMPTY_IMAGE_FRAME")
@@ -303,6 +379,7 @@ class PersonYoloTrackSourceNode(Node):
             self.sequence += 1
 
             frame = {
+                "inference_generation": generation,
                 "sequence": self.sequence,
                 "stamp_ns": stamp_ns,
                 "header": msg.header,
@@ -758,6 +835,14 @@ class PersonYoloTrackSourceNode(Node):
         return output
 
     def processing_loop(self):
+        try:
+            self.start_worker()
+        except Exception as exc:
+            self.increment("errors")
+            self.get_logger().error(
+                f"[YOLO TRACK] Worker preload failed: {exc}"
+            )
+
         while not self.stop_event.is_set():
             try:
                 frame = self.frames.get(
@@ -767,21 +852,36 @@ class PersonYoloTrackSourceNode(Node):
                 continue
 
             try:
+                generation = frame["inference_generation"]
+
+                with self.inference_lock:
+                    if (
+                        not self.inference_enabled
+                        or generation != self.inference_generation
+                    ):
+                        self.increment("dropped")
+                        continue
+
                 response = self.exchange(frame)
                 output = self.build_message(
                     response, frame
                 )
 
-                self.publisher.publish(output)
+                with self.inference_lock:
+                    if (
+                        not self.inference_enabled
+                        or generation != self.inference_generation
+                    ):
+                        self.increment("dropped")
+                        continue
 
-                if self.publish_debug_image:
-                    self.publish_annotated_image(frame, output)
+                    self.publisher.publish(output)
+
+                    if self.publish_debug_image:
+                        self.publish_annotated_image(frame, output)
 
                 self.increment("published")
-                self.increment(
-                    "detections",
-                    len(output.detections),
-                )
+                self.increment("detections", len(output.detections))
 
             except Exception as exc:
                 self.increment("errors")
