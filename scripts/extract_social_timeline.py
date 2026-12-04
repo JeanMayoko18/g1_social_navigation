@@ -1,122 +1,302 @@
 
 #!/usr/bin/env python3
 
-"""
-G1 SOCIAL NAVIGATION - ROSBAG DIAGNOSTIC EXTRACTOR
-
-Extract a chronological JSONL timeline and a diagnostic report.
-
-Preserves:
-    - rosbag reception timestamps
-    - message header timestamps
-    - individual TF transforms
-    - LiDAR and LaserScan metadata
-    - YOLO detections and social messages
-    - navigation decisions, commands and dialogue
-    - ROS logs and diagnostic messages
-
-Avoids exporting:
-    - PointCloud2 binary point arrays
-    - Livox CustomMsg point arrays
-    - camera image binary arrays
-
-Outputs:
-    social_timeline_Rxx.jsonl
-    social_timeline_Rxx_diagnostics.json
-
-The original rosbag remains the authoritative source.
-"""
+"""Extract a chronological JSONL timeline from a G1 experiment rosbag."""
 
 import argparse
-import array
-import json
-import math
-import re
-
+from array import array
 from collections import Counter
+from collections.abc import Sequence
+import hashlib
+import json
 from pathlib import Path
-
+import re
+import math
 import rosbag2_py
-
 from rclpy.serialization import deserialize_message
 from rosidl_runtime_py.utilities import get_message
 
 
-NS_PER_SECOND = 1_000_000_000
-NS_PER_MS = 1_000_000
+# ================================================================
+# COMMON TOPICS: EXPERIMENTAL CONFIGURATIONS A, C, D
+# ================================================================
 
+COMMON_TOPICS = {
+    # Goal and navigation.
+    "/goal_pose",
+    "/navigate_to_pose/_action/feedback",
+    "/navigate_to_pose/_action/status",
+    "/navigate_to_pose_internal/_action/goal",
+    "/navigate_to_pose_internal/_action/cancel",
+    "/navigate_to_pose_internal/_action/feedback",
+    "/navigate_to_pose_internal/_action/status",
+    "/navigate_to_pose_internal/_action/result",
+    "/follow_path/_action/goal",
+    "/follow_path/_action/cancel",
+    "/follow_path/_action/feedback",
+    "/follow_path/_action/status",
+    "/follow_path/_action/result",
+    "/compute_path_to_pose/_action/status",
+    "/compute_path_to_pose/_action/feedback",
 
-# These are diagnostic gap thresholds, not requirements
-# imposed on publishers.
-GAP_THRESHOLDS_SEC = {
-    "/scan": 0.5,
-    "/scan_raw": 0.5,
-    "/scan_filtered": 0.5,
-    "/tf": 0.5,
-    "/odom": 0.5,
-    "/amcl_pose": 2.0,
-    "/yolo/detections": 1.0,
-    "/yolo/detections_tracked": 1.0,
-    "/yolo/detections_3d": 1.0,
-    "/yolo/detections_3d_base": 1.0,
-}
+    # Movement commands.
+    "/cmd_vel",
+    "/cmd_vel_nav",
+    "/cmd_vel_nav_scaled",
+    "/cmd_vel_mux",
+    "/cmd_vel_rlsar",
 
-TF_EDGE_GAP_THRESHOLD_SEC = 0.5
+    # Odometry and localization.
+    "/odom",
+    "/odom_dog_calibrated",
+    "/dog_odom",
+    "/dog_odom_2d",
+    "/amcl_pose",
 
-IMPORTANT_TOPICS = (
+    # TF.
     "/tf",
     "/tf_static",
+
+    # Planning.
+    "/plan",
+    "/plan_smoothed",
+    "/local_plan",
+    "/received_global_plan",
+    "/transformed_global_plan",
+
+    # Maps and costmaps.
+    "/map",
+    "/map_runtime",
+    "/initialpose",
+    "/global_costmap/costmap",
+    "/global_costmap/costmap_updates",
+    "/local_costmap/costmap",
+    "/local_costmap/costmap_updates",
+
+    # Sensor and system diagnostics.
     "/scan",
-    "/odom",
-    "/amcl_pose",
+    "/scan_raw",
+    "/scan_filtered",
+    "/clock",
+    "/diagnostics",
+    "/diagnostics_agg",
+    "/parameter_events",
+    "/rosout",
+}
+
+
+# ================================================================
+# SOCIAL TOPICS: CONFIGURATIONS C, D
+# ================================================================
+
+SOCIAL_TOPICS = {
+    # Person detection and tracking.
     "/yolo/detections",
     "/yolo/detections_tracked",
     "/yolo/detections_3d",
     "/yolo/detections_3d_base",
-    "/social_perception/tracked_persons",
-    "/social_navigation/decision",
-    "/explainability/speech_status",
-    "/hri/human_intent",
-    # BoT-SORT: continuity and propagation of identities
     "/social_perception/detections_source",
     "/social_perception/detections_3d",
     "/social_perception/detections_3d_odom",
     "/social_perception/detections_identified_odom",
-)
+    "/social_perception/tracked_persons",
+    "/social_perception/tracked_persons_odom",
+    "/social_perception/social_zones",
+    "/social_perception/social_state",
+
+    # Social decisions.
+    "/social_navigation/navigation_goal_context",
+    "/social_navigation/navigation_state",
+    "/social_navigation/robot_motion_state",
+    "/social_navigation/decision",
+    "/social_navigation/episode_state",
+    "/social_navigation/collaborative_decision",
+
+    # Trajectory generation and validation.
+    "/social_navigation/trajectory_generation_request",
+    "/social_navigation/candidate_trajectory",
+    "/social_navigation/trajectory_social_validation",
+    "/social_navigation/trajectory_generation_result",
+    "/social_navigation/trajectory_generation_status_request",
+
+    # Observation and reassessment.
+    "/social_navigation/observation_health",
+    "/social_navigation/episode_retirement",
+    "/social_navigation/reassessment_request",
+    "/social_navigation/reassessment_result",
+
+    # Navigation execution gate.
+    "/social_navigation/gate_command_result",
+
+    # Directional constraints and Nav2 filter.
+    "/social_navigation/directional_constraint_request",
+    "/social_navigation/directional_constraint_status",
+    "/social_navigation/directional_filter_info",
+    "/social_navigation/directional_keepout_mask",
+
+    # Explainability and speech.
+    "/explainability/decision_request",
+    "/explainability/context",
+    "/explainability/text",
+    "/explainability/speech_status",
+    "/explainability/speech_cancel_request",
+    "/explainability/pc_audio_fallback/request",
+    "/explainability/pc_audio_fallback/status",
+}
 
 
-def stamp_to_ns(stamp):
-    return (
-        int(stamp.sec) * NS_PER_SECOND
-        + int(stamp.nanosec)
-    )
+# ================================================================
+# HRI TOPICS: CONFIGURATION D
+# ================================================================
+
+HRI_TOPICS = {
+    # Structured dialogue lifecycle.
+    "/hri/dialogue_request",
+    "/hri/human_intent",
+    "/hri/dialogue_control",
+    "/hri/dialogue_control_result",
+
+    # Speech recognition turn control.
+    # These are optional if the deployment uses other topic names.
+    "/hri/asr_turn_command",
+    "/hri/asr_turn_status",
+    "/hri/asr_listening_enabled",
+
+    # Dialogue manager.
+    "/dialogue_manager/robot_speech",
+    "/dialogue_manager/closed_captions",
+    "/dialogue_manager/currently_waiting_for_chatbot_response",
+
+    # Human speech and intent.
+    "/intents",
+    "/humans/persons/tracked",
+    "/humans/bodies/tracked",
+    "/humans/faces/tracked",
+    "/humans/voices/tracked",
+    "/humans/voices/pc_user/speech",
+}
 
 
-def finite_number(value):
-    value = float(value)
-    return value if math.isfinite(value) else None
+# High-value topics for reconstructing the system state.
+# Their absence is reported prominently, but does not prevent export.
+CORE_TOPICS = {
+    "A": {
+        "/odom",
+        "/cmd_vel",
+        "/navigate_to_pose/_action/status",
+    },
+    "C": {
+        "/social_navigation/decision",
+        "/social_navigation/collaborative_decision",
+        "/social_navigation/navigation_state",
+        "/explainability/speech_status",
+    },
+    "D": {
+        "/hri/dialogue_request",
+        "/hri/human_intent",
+        "/hri/dialogue_control",
+        "/hri/dialogue_control_result",
+        "/social_navigation/directional_constraint_request",
+        "/social_navigation/directional_constraint_status",
+        "/explainability/speech_status",
+    },
+}
+
+GRID_TOPICS = {
+    "/map",
+    "/map_runtime",
+    "/global_costmap/costmap",
+    "/global_costmap/costmap_updates",
+    "/local_costmap/costmap",
+    "/local_costmap/costmap_updates",
+    "/social_navigation/directional_keepout_mask",
+}
+
+
+def detect_configuration(bag_path):
+    """Infer A, C or D from the experiment directory structure."""
+    for part in reversed(bag_path.parts):
+        if part in {"A", "C", "D"}:
+            return part
+
+        match = re.search(
+            r"(?:^|_)(" + r"A|C|D" + r")_(?:S1a|S1b|S2|S3|S4|S5)",
+            part,
+            flags=re.IGNORECASE,
+        )
+
+        if match:
+            return match.group(1).upper()
+
+    return None
+
+
+def selected_topic_set(configuration):
+    """Build the topics relevant to the recorded configuration."""
+    if configuration == "A":
+        return set(COMMON_TOPICS)
+
+    if configuration == "C":
+        return COMMON_TOPICS | SOCIAL_TOPICS
+
+    if configuration == "D":
+        return COMMON_TOPICS | SOCIAL_TOPICS | HRI_TOPICS
+
+    # Unknown configuration: extract everything recognized.
+    return COMMON_TOPICS | SOCIAL_TOPICS | HRI_TOPICS
+
 
 
 def simplify(value):
-    """Recursively convert ROS data to valid JSON values."""
+    """
+    Convert ROS messages into strict JSON-compatible data.
 
+    Preserve non-finite floating-point values as explicit strings:
+    NaN, Infinity, -Infinity.
+    """
     if value is None:
         return None
 
-    if isinstance(value, (str, bool, int)):
+    if isinstance(value, bool):
+        return value
+
+    if isinstance(value, (str, int)):
         return value
 
     if isinstance(value, float):
-        return finite_number(value)
+        if math.isnan(value):
+            return "NaN"
 
-    if isinstance(value, (bytes, bytearray, memoryview)):
-        return {"payload_bytes": len(value)}
+        if math.isinf(value):
+            return (
+                "Infinity"
+                if value > 0
+                else "-Infinity"
+            )
 
-    if isinstance(value, array.array):
-        return [simplify(v) for v in value]
+        return value
 
-    if isinstance(value, (list, tuple)):
-        return [simplify(v) for v in value]
+    if isinstance(value, (bytes, bytearray, array)):
+        return [simplify(item) for item in value]
+
+    if hasattr(value, "get_fields_and_field_types"):
+        return {
+            field: simplify(getattr(value, field))
+            for field in value.get_fields_and_field_types()
+        }
+
+    # NumPy scalar values, including numpy.float32/float64.
+    if hasattr(value, "item") and callable(value.item):
+        try:
+            scalar = value.item()
+            if scalar is not value:
+                return simplify(scalar)
+        except (ValueError, TypeError):
+            pass
+
+    # ROS arrays, including NumPy-backed sequences.
+    if hasattr(value, "tolist"):
+        return simplify(value.tolist())
 
     if isinstance(value, dict):
         return {
@@ -124,639 +304,604 @@ def simplify(value):
             for key, item in value.items()
         }
 
-    if hasattr(value, "get_fields_and_field_types"):
-        return {
-            name: simplify(getattr(value, name))
-            for name in value.get_fields_and_field_types()
-        }
+    if isinstance(value, (list, tuple)):
+        return [simplify(item) for item in value]
 
-    # Some ROS message fields may use NumPy arrays.
-    if hasattr(value, "tolist"):
-        return simplify(value.tolist())
+    if isinstance(value, Sequence):
+        return [simplify(item) for item in value]
 
     return str(value)
 
 
-def extract_header(msg, bag_timestamp_ns):
-    if not hasattr(msg, "header"):
-        return {}
-
-    header = msg.header
-
-    header_ns = stamp_to_ns(header.stamp)
-
-    return {
-        "header_frame_id": str(header.frame_id),
-        "header_stamp_ns": header_ns,
-        "bag_minus_header_ms": (
-            round(
-                (bag_timestamp_ns - header_ns) / NS_PER_MS,
-                3,
-            )
-            if header_ns > 0
-            else None
-        ),
-    }
-
-
-def summarize_pointcloud(msg):
-    return {
-        "height": int(msg.height),
-        "width": int(msg.width),
-        "point_count": int(msg.width * msg.height),
-        "point_step": int(msg.point_step),
-        "row_step": int(msg.row_step),
-        "data_bytes": len(msg.data),
-        "is_dense": bool(msg.is_dense),
-        "is_bigendian": bool(msg.is_bigendian),
-        "fields": [
-            {
-                "name": field.name,
-                "offset": int(field.offset),
-                "datatype": int(field.datatype),
-                "count": int(field.count),
-            }
-            for field in msg.fields
-        ],
-    }
-
-
-def summarize_livox_custom(msg, bag_timestamp_ns):
+def compact_grid(msg):
     """
-    Preserve Livox packet metadata without exporting points.
+    Summarize a grid without writing every cell.
+
+    Keep the geometry metadata and a fingerprint of the cells.
+    This option is for compact timeline inspection, not for
+    reconstructing the complete map.
     """
+    data = getattr(msg, "data", None)
 
-    result = {
-        "lidar_id": int(msg.lidar_id),
-        "point_num": int(msg.point_num),
-        "actual_points_count": len(msg.points),
-        "timebase_ns": int(msg.timebase),
+    if data is None:
+        return simplify(msg)
+
+    result = simplify(msg)
+    original = result.get("data", [])
+
+    raw = bytes(
+        int(value) & 0xFF
+        for value in original
+    )
+
+    counts = Counter(int(value) for value in original)
+
+    result["data"] = {
+        "encoding": "compact_grid_summary",
+        "cell_count": len(original),
+        "value_counts": {
+            str(key): count
+            for key, count in sorted(counts.items())
+        },
+        "sha256": hashlib.sha256(raw).hexdigest(),
     }
-
-    if msg.timebase > 0:
-        result["bag_minus_timebase_ms"] = round(
-            (
-                bag_timestamp_ns - int(msg.timebase)
-            ) / NS_PER_MS,
-            3,
-        )
 
     return result
 
 
-def summarize_scan(msg):
-    valid_count = 0
-    minimum = None
-    maximum = None
-
-    for raw_value in msg.ranges:
-        value = float(raw_value)
-
-        if not math.isfinite(value):
-            continue
-
-        if not (msg.range_min <= value <= msg.range_max):
-            continue
-
-        valid_count += 1
-
-        if minimum is None or value < minimum:
-            minimum = value
-
-        if maximum is None or value > maximum:
-            maximum = value
-
-    total = len(msg.ranges)
-
-    return {
-        "ranges_count": total,
-        "valid_ranges_count": valid_count,
-        "invalid_ranges_count": total - valid_count,
-        "valid_fraction": (
-            round(valid_count / total, 6)
-            if total
-            else None
-        ),
-        "min_valid_range": minimum,
-        "max_valid_range": maximum,
-        "angle_min": finite_number(msg.angle_min),
-        "angle_max": finite_number(msg.angle_max),
-        "angle_increment": finite_number(
-            msg.angle_increment
-        ),
-        "time_increment": finite_number(
-            msg.time_increment
-        ),
-        "scan_time": finite_number(msg.scan_time),
-        "range_min": finite_number(msg.range_min),
-        "range_max": finite_number(msg.range_max),
-    }
-
-
-def summarize_tf(msg, bag_timestamp_ns):
-    transforms = []
-
-    for transform in msg.transforms:
-        tf_ns = stamp_to_ns(transform.header.stamp)
-
-        transforms.append({
-            "parent": str(transform.header.frame_id),
-            "child": str(transform.child_frame_id),
-            "stamp_ns": tf_ns,
-            "bag_minus_tf_ms": (
-                round(
-                    (bag_timestamp_ns - tf_ns) / NS_PER_MS,
-                    3,
-                )
-                if tf_ns > 0
-                else None
-            ),
-            "translation": simplify(
-                transform.transform.translation
-            ),
-            "rotation": simplify(
-                transform.transform.rotation
-            ),
-        })
-
-    return {"transforms": transforms}
-
-
-def summarize_message(msg, msg_type, bag_timestamp_ns):
-
-    if msg_type == "sensor_msgs/msg/PointCloud2":
-        return summarize_pointcloud(msg)
-
-    if msg_type == "livox_ros_driver2/msg/CustomMsg":
-        return summarize_livox_custom(
-            msg,
-            bag_timestamp_ns,
-        )
-
-    if msg_type == "sensor_msgs/msg/LaserScan":
-        return summarize_scan(msg)
-
-    if msg_type == "tf2_msgs/msg/TFMessage":
-        return summarize_tf(msg, bag_timestamp_ns)
-
-    if msg_type == "sensor_msgs/msg/Image":
-        return {
-            "height": int(msg.height),
-            "width": int(msg.width),
-            "encoding": msg.encoding,
-            "step": int(msg.step),
-            "data_bytes": len(msg.data),
-        }
-
-    if msg_type == "sensor_msgs/msg/CompressedImage":
-        return {
-            "format": msg.format,
-            "data_bytes": len(msg.data),
-        }
-
-    return simplify(msg)
-
-
-def detect_storage_id(bag_directory):
-    metadata_path = bag_directory / "metadata.yaml"
-
-    if not metadata_path.is_file():
-        raise FileNotFoundError(
-            f"Missing rosbag metadata: {metadata_path}"
-        )
-
-    content = metadata_path.read_text(
-        encoding="utf-8"
-    )
+def output_file_path(bag_path, requested_output):
+    """Honor -o; otherwise place the output in the bag directory."""
+    if requested_output:
+        path = Path(requested_output).expanduser().resolve()
+        return path
 
     match = re.search(
-        r"^\s*storage_identifier:\s*['\"]?([\w-]+)",
-        content,
-        re.MULTILINE,
+        r"_R(\d+)$",
+        bag_path.parent.name,
+        re.IGNORECASE,
     )
 
-    if not match:
-        raise ValueError(
-            "Cannot determine rosbag storage identifier."
-        )
-
-    return match.group(1)
-
-
-def output_paths(bag_directory, output_arg):
-    if output_arg:
-        timeline = Path(output_arg).expanduser().resolve()
+    if match:
+        name = f"social_timeline_R{match.group(1)}.jsonl"
     else:
-        match = re.search(
-            r"_R(\d+)$",
-            bag_directory.parent.name,
-            re.IGNORECASE,
-        )
+        name = "social_timeline.jsonl"
 
-        suffix = (
-            f"_R{match.group(1)}"
-            if match
-            else ""
-        )
-
-        timeline = (
-            bag_directory
-            / f"social_timeline{suffix}.jsonl"
-        )
-
-    diagnostics = timeline.with_name(
-        timeline.stem + "_diagnostics.json"
-    )
-
-    return timeline, diagnostics
-
-
-class IntervalStats:
-    """
-    Track reception and acquisition intervals.
-
-    No synthetic interpolation is performed.
-    """
-
-    def __init__(self, threshold_sec=None):
-        self.previous_bag_ns = None
-        self.previous_header_ns = None
-
-        self.count = 0
-        self.gaps = []
-        self.large_gaps = []
-        self.header_regressions = 0
-
-        self.threshold_sec = threshold_sec
-
-    def update(self, bag_ns, header_ns=None):
-        self.count += 1
-
-        if self.previous_bag_ns is not None:
-            gap = (
-                bag_ns - self.previous_bag_ns
-            ) / NS_PER_SECOND
-
-            if gap >= 0:
-                self.gaps.append(gap)
-
-                if (
-                    self.threshold_sec is not None
-                    and gap > self.threshold_sec
-                ):
-                    self.large_gaps.append({
-                        "at_bag_ns": int(bag_ns),
-                        "gap_sec": round(gap, 6),
-                    })
-
-        self.previous_bag_ns = bag_ns
-
-        if header_ns is not None and header_ns > 0:
-            if (
-                self.previous_header_ns is not None
-                and header_ns < self.previous_header_ns
-            ):
-                self.header_regressions += 1
-
-            self.previous_header_ns = header_ns
-
-    def report(self):
-        if not self.gaps:
-            return {
-                "messages": self.count,
-                "intervals": 0,
-                "header_regressions": self.header_regressions,
-                "large_gaps": self.large_gaps,
-            }
-
-        sorted_gaps = sorted(self.gaps)
-
-        def percentile(p):
-            position = round(
-                (len(sorted_gaps) - 1) * p
-            )
-            return sorted_gaps[position]
-
-        return {
-            "messages": self.count,
-            "intervals": len(self.gaps),
-            "mean_interval_sec": round(
-                sum(self.gaps) / len(self.gaps),
-                6,
-            ),
-            "median_interval_sec": round(
-                percentile(0.5), 6
-            ),
-            "p95_interval_sec": round(
-                percentile(0.95), 6
-            ),
-            "max_interval_sec": round(
-                sorted_gaps[-1], 6
-            ),
-            "header_regressions": self.header_regressions,
-            "large_gap_count": len(self.large_gaps),
-            "large_gaps": self.large_gaps,
-        }
+    return bag_path / name
 
 
 def main():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(
+        description="Extract a G1 social navigation timeline."
+    )
 
     parser.add_argument(
         "bag",
-        help="ROS 2 bag directory",
+        help="Path to the rosbag2 directory",
     )
 
     parser.add_argument(
         "-o",
         "--output",
         default=None,
-        help="Optional JSONL output path",
+        help="Output JSONL path; defaults to the bag directory",
+    )
+
+    parser.add_argument(
+        "--configuration",
+        choices=("A", "C", "D"),
+        default=None,
+        help="Override automatic experimental mode detection",
+    )
+
+    parser.add_argument(
+        "--compact-grids",
+        action="store_true",
+        help="Store grid summaries instead of full cell arrays",
     )
 
     args = parser.parse_args()
 
-    bag_directory = Path(
-        args.bag
-    ).expanduser().resolve()
+    bag_path = Path(args.bag).expanduser().resolve()
 
-    if not bag_directory.is_dir():
-        parser.error(
-            f"Bag directory not found: {bag_directory}"
-        )
+    if not bag_path.is_dir():
+        parser.error(f"Bag directory does not exist: {bag_path}")
 
-    storage_id = detect_storage_id(bag_directory)
+    configuration = (
+        args.configuration
+        or detect_configuration(bag_path)
+    )
 
-    timeline_path, diagnostics_path = output_paths(
-        bag_directory,
+    output_path = output_file_path(
+        bag_path,
         args.output,
     )
 
-    timeline_path.parent.mkdir(
+    output_path.parent.mkdir(
         parents=True,
         exist_ok=True,
     )
 
-    reader = rosbag2_py.SequentialReader()
-
-    reader.open(
-        rosbag2_py.StorageOptions(
-            uri=str(bag_directory),
-            storage_id=storage_id,
-        ),
-        rosbag2_py.ConverterOptions(
-            input_serialization_format="cdr",
-            output_serialization_format="cdr",
-        ),
+    storage_options = rosbag2_py.StorageOptions(
+        uri=str(bag_path),
+        storage_id="sqlite3",
     )
+
+    converter_options = rosbag2_py.ConverterOptions(
+        input_serialization_format="cdr",
+        output_serialization_format="cdr",
+    )
+
+    reader = rosbag2_py.SequentialReader()
+    reader.open(storage_options, converter_options)
 
     topic_types = {
         topic.name: topic.type
         for topic in reader.get_all_topics_and_types()
     }
 
+    expected_topics = selected_topic_set(configuration)
+
+    available_topics = expected_topics & set(topic_types)
+    missing_topics = expected_topics - set(topic_types)
+
+    required = CORE_TOPICS["A"].copy()
+
+    if configuration in {"C", "D"}:
+        required |= CORE_TOPICS["C"]
+
+    if configuration == "D":
+        required |= CORE_TOPICS["D"]
+
+    if configuration is None:
+        required = set()
+
+    critical_missing = missing_topics & required
+    optional_missing = missing_topics - required
+
+    print()
+    print("=" * 65)
+    print("G1 SOCIAL NAVIGATION TIMELINE EXTRACTION")
+    print("=" * 65)
+    print(f"Bag:           {bag_path}")
+    print(f"Configuration: {configuration or 'UNKNOWN'}")
+    print(f"Output:        {output_path}")
+    print(f"Compact grids: {args.compact_grids}")
+    print()
+
+    print(f"Selected topics found: {len(available_topics)}")
+
+    for topic in sorted(available_topics):
+        print(f"  {topic}")
+
+    if critical_missing:
+        print("\nWARNING: Core analysis topics absent from bag:")
+
+        for topic in sorted(critical_missing):
+            print(f"  {topic}")
+
+    if optional_missing:
+        print(
+            "\nOther topics absent from bag "
+            f"({len(optional_missing)}):"
+        )
+
+        for topic in sorted(optional_missing):
+            print(f"  {topic}")
+
+    if not available_topics:
+        raise RuntimeError(
+            "No recognized G1 experiment topics found in bag."
+        )
+
+    # Skip unrelated bag topics at the rosbag reader level.
+    storage_filter = rosbag2_py.StorageFilter(
+        topics=sorted(available_topics)
+    )
+
+    reader.set_filter(storage_filter)
+
     type_cache = {}
-    unavailable_types = {}
-    decode_errors = Counter()
-    error_examples = {}
+    topic_counts = Counter()
 
-    counts = Counter()
-    topic_stats = {}
-    tf_edge_stats = {}
+    first_timestamp = None
+    last_timestamp = None
+    count = 0
 
-    first_timestamp_ns = None
-    last_timestamp_ns = None
-
-    with timeline_path.open(
+    with output_path.open(
         "w",
         encoding="utf-8",
     ) as output:
 
         while reader.has_next():
+            topic, data, timestamp = reader.read_next()
 
-            topic, data, bag_ns = reader.read_next()
-
-            # Include even messages whose type cannot be decoded
-            # when establishing the recording time span.
-            if first_timestamp_ns is None:
-                first_timestamp_ns = bag_ns
-
-            last_timestamp_ns = bag_ns
-
-            msg_type = topic_types.get(topic)
-
-            if msg_type is None:
+            if topic not in available_topics:
                 continue
 
-            if msg_type not in type_cache:
-                try:
-                    type_cache[msg_type] = get_message(
-                        msg_type
-                    )
-                except Exception as exc:
-                    type_cache[msg_type] = None
-                    unavailable_types[msg_type] = str(exc)
+            message_type = topic_types[topic]
 
-            message_class = type_cache[msg_type]
-
-            if message_class is None:
-                continue
-
-            try:
-                msg = deserialize_message(
-                    data,
-                    message_class,
+            if message_type not in type_cache:
+                type_cache[message_type] = get_message(
+                    message_type
                 )
 
-                record = {
-                    "t": round(
-                        (
-                            bag_ns - first_timestamp_ns
-                        ) / NS_PER_SECOND,
-                        6,
-                    ),
-                    "timestamp_ns": int(bag_ns),
-                    "topic": topic,
-                    "type": msg_type,
-                }
+            msg = deserialize_message(
+                data,
+                type_cache[message_type],
+            )
 
-                header_info = extract_header(
-                    msg,
-                    bag_ns,
-                )
+            if first_timestamp is None:
+                first_timestamp = timestamp
 
-                record.update(header_info)
+            last_timestamp = timestamp
 
-                record["msg"] = summarize_message(
-                    msg,
-                    msg_type,
-                    bag_ns,
-                )
+            if (
+                args.compact_grids
+                and topic in GRID_TOPICS
+            ):
+                message_data = compact_grid(msg)
+            else:
+                message_data = simplify(msg)
 
-                output.write(
-                    json.dumps(
-                        record,
-                        ensure_ascii=False,
-                        allow_nan=False,
-                    )
-                    + "\n"
-                )
+            record = {
+                "t": round(
+                    (timestamp - first_timestamp) / 1e9,
+                    6,
+                ),
+                "timestamp_ns": timestamp,
+                "topic": topic,
+                "type": message_type,
+                "msg": message_data,
+            }
 
-                counts[topic] += 1
+            output.write(
+                json.dumps(
+                    record,
+                    ensure_ascii=False,
+                    allow_nan=False,
+                ) + "\n"
+            )
 
-                if topic not in topic_stats:
-                    topic_stats[topic] = IntervalStats(
-                        GAP_THRESHOLDS_SEC.get(topic)
-                    )
+            count += 1
+            topic_counts[topic] += 1
 
-                topic_stats[topic].update(
-                    bag_ns,
-                    header_info.get("header_stamp_ns"),
-                )
+    duration = (
+        (last_timestamp - first_timestamp) / 1e9
+        if first_timestamp is not None
+        else 0.0
+    )
 
-                # Track each dynamic TF link independently.
-                if (
-                    topic == "/tf"
-                    and msg_type == "tf2_msgs/msg/TFMessage"
-                ):
-                    for tf in msg.transforms:
+    print()
+    print("=" * 65)
+    print(f"Messages extracted: {count}")
+    print(f"Duration:           {duration:.3f} s")
+    print(f"Topics with data:   {len(topic_counts)}")
+    print(f"Output:             {output_path}")
+    print("=" * 65)
 
-                        parent = tf.header.frame_id
-                        child = tf.child_frame_id
-                        edge = f"{parent} -> {child}"
+    # Separate lightweight report for detecting silent topics.
+    report_path = output_path.with_suffix(
+        ".topic_counts.json"
+    )
 
-                        if edge not in tf_edge_stats:
-                            tf_edge_stats[edge] = IntervalStats(
-                                TF_EDGE_GAP_THRESHOLD_SEC
-                            )
-
-                        tf_edge_stats[edge].update(
-                            bag_ns,
-                            stamp_to_ns(tf.header.stamp),
-                        )
-
-            except Exception as exc:
-                decode_errors[topic] += 1
-
-                if topic not in error_examples:
-                    error_examples[topic] = str(exc)
-
-    missing_important = [
-        topic
-        for topic in IMPORTANT_TOPICS
-        if counts[topic] == 0
-    ]
-
-    diagnostic_report = {
-        "bag": str(bag_directory),
-        "storage_id": storage_id,
-        "timeline": str(timeline_path),
-        "first_bag_timestamp_ns": first_timestamp_ns,
-        "last_bag_timestamp_ns": last_timestamp_ns,
-        "total_extracted_messages": sum(counts.values()),
-        "message_counts": dict(counts),
-        "topics_present_in_metadata": topic_types,
-        "important_topics_missing": missing_important,
-        "topic_intervals": {
-            topic: stats.report()
-            for topic, stats in sorted(topic_stats.items())
-        },
-        "tf_edge_intervals": {
-            edge: stats.report()
-            for edge, stats in sorted(tf_edge_stats.items())
-        },
-        "unavailable_message_types": unavailable_types,
-        "decode_errors": dict(decode_errors),
-        "decode_error_examples": error_examples,
+    report = {
+        "bag": str(bag_path),
+        "configuration": configuration,
+        "output": str(output_path),
+        "duration_seconds": round(duration, 6),
+        "total_messages": count,
+        "compact_grids": args.compact_grids,
+        "core_topics_missing": sorted(critical_missing),
+        "other_topics_missing": sorted(optional_missing),
+        "topic_message_counts": dict(
+            sorted(topic_counts.items())
+        ),
+        "available_without_messages": sorted(
+            available_topics - set(topic_counts)
+        ),
     }
 
-    with diagnostics_path.open(
+    with report_path.open(
         "w",
         encoding="utf-8",
-    ) as output:
+    ) as report_file:
         json.dump(
-            diagnostic_report,
-            output,
-            ensure_ascii=False,
+            report,
+            report_file,
             indent=2,
-            allow_nan=False,
+            ensure_ascii=False,
         )
 
-    print()
-    print("=" * 64)
-    print("G1 SOCIAL NAVIGATION - EXTRACTION REPORT")
-    print("=" * 64)
-
-    print(f"Bag             : {bag_directory}")
-    print(f"Storage         : {storage_id}")
-    print(f"Messages        : {sum(counts.values())}")
-    print(f"Timeline        : {timeline_path}")
-    print(f"Diagnostics     : {diagnostics_path}")
-
-    print("\nCritical topic coverage:")
-
-    for topic in IMPORTANT_TOPICS:
-        count = counts[topic]
-        state = "OK" if count else "ABSENT"
-
-        print(f"  {state:6} {topic}: {count}")
-
-    print("\nMaximum reception intervals:")
-
-    for topic in (
-        "/scan",
-        "/scan_raw",
-        "/scan_filtered",
-        "/odom",
-        "/amcl_pose",
-        "/tf",
-        "/yolo/detections",
-        "/yolo/detections_3d",
-    ):
-        stats = topic_stats.get(topic)
-
-        if stats and stats.gaps:
-            print(
-                f"  {topic}: "
-                f"{max(stats.gaps):.3f} s"
-            )
-
-    print("\nTF links found:")
-
-    for edge in sorted(tf_edge_stats):
-        stats = tf_edge_stats[edge]
-
-        max_gap = (
-            max(stats.gaps)
-            if stats.gaps
-            else 0.0
-        )
-
-        print(
-            f"  {edge}: "
-            f"{stats.count} messages, "
-            f"max gap {max_gap:.3f} s"
-        )
-
-    if unavailable_types:
-        print("\nUnavailable ROS message types:")
-        for name, error in unavailable_types.items():
-            print(f"  {name}: {error}")
-
-    if decode_errors:
-        print("\nDecode errors:")
-        for topic, count in decode_errors.items():
-            print(
-                f"  {topic}: {count} "
-                f"({error_examples.get(topic, '')})"
-            )
-
-    print()
-    print("Extraction completed.")
+    print(f"Topic report:       {report_path}")
 
 
 if __name__ == "__main__":
     main()
 
 
-#python3 ./scripts/extract_social_timeline.py /home/jean/g1_ws/experiments/restaurant_social_awareness/technical/D/S1a/technical_D_S1a_R03/navigation
+"""
+ python3 ./scripts/extract_social_timeline_old.py /home/jean/g1_ws/experiments/restaurant_social_awareness/technical/D/S1a/technical_D_S1a_R13/navigation
+
+ python3 ~/g1_ws/scripts/extract_social_timeline_old.py \
+  ~/g1_ws/experiments/restaurant_social_awareness/technical/D/S1b/technical_D_S1b_R02/navigation
+
+python3 ~/g1_ws/scripts/extract_social_timeline_old.py \
+  ~/g1_ws/experiments/restaurant_social_awareness/technical/D/S1b/technical_D_S1b_R02/navigation \
+--compact-grids
+===========================================================================
+python3 - <<'PY'
+import json
+from pathlib import Path
+
+root = Path.home() / (
+    "g1_ws/experiments/restaurant_social_awareness/"
+    "technical/D/S1b/technical_D_S1b_R02/navigation"
+)
+
+source = root / "social_timeline_R02.jsonl"
+target = root / "negotiation_R02.jsonl"
+
+topics = {
+    "/hri/dialogue_request",
+    "/hri/human_intent",
+    "/hri/dialogue_control",
+    "/hri/dialogue_control_result",
+    "/explainability/text",
+    "/explainability/speech_status",
+    "/social_navigation/collaborative_decision",
+    "/social_navigation/episode_state",
+    "/social_navigation/navigation_state",
+    "/social_navigation/directional_constraint_request",
+    "/social_navigation/directional_constraint_status",
+    "/social_navigation/gate_command_result",
+}
+
+count = 0
+
+with source.open(encoding="utf-8") as inp, \
+     target.open("w", encoding="utf-8") as out:
+
+    for line in inp:
+        event = json.loads(line)
+
+        if event["topic"] not in topics:
+            continue
+
+        out.write(json.dumps(
+            event,
+            ensure_ascii=False,
+        ) + "\n")
+
+        count += 1
+
+print(f"Événements extraits : {count}")
+print(f"Fichier : {target}")
+PY
+
+python3 plot_navigation_sequence.py negotiation_R02.jsonl --out R02_figures
+==================================================================
+python3 - <<'PY'
+import json
+from pathlib import Path
+from collections import Counter
+
+root = Path.home() / (
+    "g1_ws/experiments/restaurant_social_awareness/"
+    "technical/D/S1a/technical_D_S1a_R22/navigation"
+)
+
+source = root / "social_timeline_R22.jsonl"
+target = root / "nav2_motion_R22.jsonl"
+
+motion_topics = {
+    "/cmd_vel",
+    "/cmd_vel_nav",
+    "/cmd_vel_nav_scaled",
+    "/cmd_vel_mux",
+    "/cmd_vel_rlsar",
+    "/odom",
+    "/odom_dog_calibrated",
+    "/dog_odom",
+    "/dog_odom_2d",
+    "/amcl_pose",
+    "/plan",
+    "/plan_smoothed",
+    "/local_plan",
+    "/received_global_plan",
+    "/transformed_global_plan",
+    "/navigate_to_pose_internal/_action/feedback",
+    "/navigate_to_pose_internal/_action/status",
+    "/compute_path_to_pose/_action/feedback",
+    "/compute_path_to_pose/_action/status",
+    "/follow_path/_action/feedback",
+    "/follow_path/_action/status",
+}
+
+grid_topics = {
+    "/global_costmap/costmap",
+    "/global_costmap/costmap_updates",
+    "/local_costmap/costmap",
+    "/local_costmap/costmap_updates",
+    "/social_navigation/directional_keepout_mask",
+}
+
+counts = Counter()
+extracted = 0
+
+with source.open(encoding="utf-8") as inp, \
+     target.open("w", encoding="utf-8") as out:
+
+    for line in inp:
+        event = json.loads(line)
+        topic = event.get("topic", "")
+
+        counts[topic] += 1
+
+        if topic in motion_topics:
+            out.write(line)
+            extracted += 1
+
+print("\n=== TOPICS DE MOUVEMENT ===")
+for topic in sorted(motion_topics):
+    print(f"{counts[topic]:>8}  {topic}")
+
+print("\n=== COSTMAPS ET MASQUE ===")
+for topic in sorted(grid_topics):
+    print(f"{counts[topic]:>8}  {topic}")
+
+print("\n=== EXTRACTION ===")
+print("Messages extraits :", extracted)
+print("Fichier :", target)
+
+missing = [
+    topic for topic in motion_topics
+    if counts[topic] == 0
+]
+
+if missing:
+    print(
+        "\nATTENTION : certains topics sont absents "
+        "du JSONL source. Vérifier le bag original."
+    )
+PY
+
+**************************EXTRACT OF Nov 28********************
+trial_dir="$HOME/g1_ws/experiments/restaurant_social_awareness/technical/D/S1b/technical_D_S1b_R02/navigation"
+
+python3 - "$trial_dir/social_timeline_R02.jsonl" <<'PY'
+import gzip
+import json
+import sys
+from pathlib import Path
+
+source = Path(sys.argv[1])
+output = source.with_name("perception_R01.jsonl.gz")
+
+topics = {
+    "/yolo/detections",
+    "/social_perception/detections_source",
+    "/social_perception/detections_3d",
+    "/social_perception/detections_3d_odom",
+    "/social_perception/detections_identified_odom",
+    "/social_perception/tracked_persons_odom",
+    "/social_perception/tracked_persons",
+    "/social_perception/social_zones",
+    "/social_navigation/observation_health",
+    "/social_navigation/decision",
+    "/social_navigation/navigation_state",
+    "/parameter_events",
+}
+
+nodes = {
+    "image_ingress",
+    "person_yolo_track_source",
+    "person_detection_source",
+    "person_depth_fusion",
+    "person_frame_transform",
+    "person_yolo_identity",
+    "person_spatial_tracking",
+    "social_zone_generator",
+    "social_navigation_decision",
+}
+
+count = 0
+with source.open(encoding="utf-8") as src, gzip.open(
+    output, "wt", encoding="utf-8"
+) as dst:
+    for line in src:
+        row = json.loads(line)
+        topic = row["topic"]
+        if topic == "/rosout":
+            if row["msg"].get("name") not in nodes:
+                continue
+        elif topic not in topics:
+            continue
+        dst.write(line)
+        count += 1
+
+print(f"Saved {count} messages to {output}")
+PY
+************************************************************
+cd ~/g1_ws
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+
+python3 - <<'PY'
+from pathlib import Path
+import sqlite3
+from statistics import median
+
+from rclpy.serialization import deserialize_message
+from rosidl_runtime_py.utilities import get_message
+
+bag = Path.home() / (
+    "g1_ws/experiments/restaurant_social_awareness/technical/D/S1b/"
+    "technical_D_S1b_R01/navigation"
+)
+files = sorted(bag.glob("*.db3"))
+if not files:
+    raise SystemExit(f"No database found in {bag}")
+
+bounds = []
+ages = []
+positive_times = []
+spatial = []
+rgb_clock = []
+total = 0
+
+for path in files:
+    with sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True) as db:
+        first, last = db.execute(
+            "SELECT MIN(timestamp), MAX(timestamp) FROM messages"
+        ).fetchone()
+        if first is None:
+            continue
+        bounds.extend((first, last))
+
+        for name in ("/yolo/detections", "/rosout"):
+            topic = db.execute(
+                "SELECT id, type FROM topics WHERE name = ?", (name,)
+            ).fetchone()
+            if topic is None:
+                continue
+            topic_id, type_name = topic
+            msg_type = get_message(type_name)
+            for received, data in db.execute(
+                "SELECT timestamp, data FROM messages "
+                "WHERE topic_id = ? ORDER BY timestamp", (topic_id,)
+            ):
+                msg = deserialize_message(data, msg_type)
+                if name == "/rosout":
+                    if msg.name == "person_spatial_tracking" and "[SPATIAL] accepted=" in msg.msg:
+                        spatial.append((received, msg.msg))
+                    if "[RGB CLOCK]" in msg.msg:
+                        rgb_clock.append((received, msg.msg))
+                    continue
+
+                total += 1
+                if any(d.class_name.strip().lower() == "person" for d in msg.detections):
+                    stamp = msg.header.stamp
+                    source = stamp.sec * 1_000_000_000 + stamp.nanosec
+                    ages.append((received - source) / 1e9)
+                    positive_times.append(received)
+
+if not bounds:
+    raise SystemExit("No recorded messages")
+
+start = min(bounds)
+print(f"Bag duration: {(max(bounds) - start) / 1e9:.2f} s")
+print(f"YOLO arrays: {total} | arrays with person: {len(ages)}")
+if ages:
+    print(f"Person age at recorder, min/median/max: "
+          f"{min(ages):.3f} / {median(ages):.3f} / {max(ages):.3f} s")
+    print(f"First/last array with person: "
+          f"{(min(positive_times)-start)/1e9:.2f} / "
+          f"{(max(positive_times)-start)/1e9:.2f} s")
+for label, entries in (("Spatial", spatial), ("RGB clock", rgb_clock)):
+    print(f"{label} records: {len(entries)}")
+    if entries:
+        for timestamp, line in (min(entries), max(entries)):
+            print(f"  t={(timestamp-start)/1e9:.2f} s  {line}")
+PY
+
+"""
