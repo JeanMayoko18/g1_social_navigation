@@ -4,7 +4,9 @@ The study comprises 64 physical navigation trials with the Unitree G1 in two ind
 
 ## Navigation architecture
 
-![Unitree G1 navigation architecture showing command execution, sensor and state adaptation, and the TF chain from map to LiDAR](figures/g1_navigation_architecture.png)
+The navigation system architecture showing command execution, sensor and state adaptation, and the TF chain from map to LiDAR
+
+![Unitree G1 navigation architecture](figures/g1_navigation_architecture.png)
 
 ## Mission completion
 
