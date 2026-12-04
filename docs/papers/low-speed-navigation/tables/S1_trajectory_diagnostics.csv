@@ -1,0 +1,17 @@
+scenario,vmax_m_s,configuration,n_trials,median_plan_rmse_m,median_aligned_odom_amcl_rmse_m
+Fire doors,0.12,Combined,3,0.153,0.702
+Fire doors,0.12,Odom-only,3,0.144,0.503
+Fire doors,0.12,Dog,3,0.311,1.174
+Fire doors,0.12,g1_nav,3,0.176,1.450
+Fire doors,0.30,Combined,5,0.207,0.804
+Fire doors,0.30,Odom-only,5,0.247,0.815
+Fire doors,0.30,Dog,5,0.273,1.132
+Fire doors,0.30,g1_nav,5,0.954,1.360
+Office corridor,0.12,Combined,3,0.131,1.056
+Office corridor,0.12,Odom-only,3,0.190,1.314
+Office corridor,0.12,Dog,3,0.159,2.045
+Office corridor,0.12,g1_nav,3,0.162,0.838
+Office corridor,0.30,Combined,5,0.166,1.474
+Office corridor,0.30,Odom-only,5,0.198,1.345
+Office corridor,0.30,Dog,5,0.228,1.757
+Office corridor,0.30,g1_nav,5,0.149,1.517
