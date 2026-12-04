@@ -2,6 +2,10 @@
 
 The study comprises 64 physical navigation trials with the Unitree G1 in two indoor scenarios, *Fire doors* and *Office corridor*. The mission-completion table and figure in the paper report how often each configuration reached the goal. The tables and figures below provide the trajectory measurements, endpoint residuals, and command publication windows used to interpret those outcomes.
 
+## Navigation architecture
+
+![Unitree G1 navigation architecture showing command execution, sensor and state adaptation, and the TF chain from map to LiDAR](figures/g1_navigation_architecture.png)
+
 ## Mission completion
 
 The table below reproduces the mission outcomes reported in the paper. Each entry gives the number of missions that reached the goal over all trials assigned to that condition. Combined and Odom-only use the same calibrated odometry. Command compensation is enabled in Combined and disabled in Odom-only. Dog uses uncorrected odometry, and `g1_nav` is the external navigation baseline.
@@ -144,6 +148,7 @@ During the second Dog-odometry sequence, the robot passes a corridor landmark wh
 [![Six straight-walking calibration trajectories relative to the intended 4 m route](figures/straight_with_pads.png)](figures/straight_with_pads.pdf)
 
 or
+
 [View Figure S8 — Straight-walking calibration trajectories (PDF)](figures/straight_with_pads.pdf)
 
 The six trajectories were reconstructed from ROS bag recordings of straight-walking calibration trials with foot pads and command compensation disabled. Coordinates are relative to each trial's starting position. The dashed line marks the intended 4 m route. The repeated departure to the same side illustrates the lateral deviation that motivated command compensation.
