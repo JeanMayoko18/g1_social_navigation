@@ -12,6 +12,7 @@
 build/
 install/
 log/
+logs/
 
 # =============================================================================
 # ROS BAGS / RECORDINGS
@@ -208,13 +209,26 @@ language_*.txt
 /navigation_analysis_code_review.zip
 
 /transfer_test.sh
+# =====================================
+# Local diagnostic files
+# =====================================
+dialogue_R01.txt
+g1_message_contracts.txt
+tf_regression_diff.txt
+loco
+locomotion
 
+# =====================================
+# External dependencies
+# =====================================
+external/TrackEval/
 
 # BEGIN managed public repository rules
 # Local research paths
 /g1_navigation_analysis
 /launch_archive
 /nav_compare
+/organisation
 /analyze_rotation_bag.py
 /base_footprint
 /inject_offline_social.sh

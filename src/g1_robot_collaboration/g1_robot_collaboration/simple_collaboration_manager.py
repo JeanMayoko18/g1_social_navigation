@@ -108,11 +108,12 @@ from .simple_cd.modular.fsm import (
 # ============================================================
 
 from .simple_cd.modular.mode_c import (
+    ModeCDetourReviewMixin,
+    ModeCPathResumeMixin,
     AutonomousResolutionMixin,
     ModeCAssistanceMixin,
     ModeCRecoveryMixin,
 )
-
 
 # ============================================================
 # MODULAR ARCHITECTURE — MODE D
@@ -256,6 +257,8 @@ class ModularCDCollaborationManager(
     SocialEventsMixin,
     SocialResolutionMixin,
 
+    ModeCDetourReviewMixin,
+    ModeCPathResumeMixin,
     AutonomousResolutionMixin,
     ModeCAssistanceMixin,
     ModeCRecoveryMixin,
@@ -298,11 +301,45 @@ class ModularCDCollaborationManager(
         Do not inherit historical policy implementations.
         Keep functional methods in their owning modules.
     """
-
     def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self._mode_coordination = CollaborationModeClient(self)
+        # ==================================================
+        # COMMON — SUPERVISION AND CONFIRMED GATE HOLD
+        # ==================================================
 
+        self._mode_c_wait_key = None
+        self._mode_c_wait_deadline = None
+        self._confirmed_social_hold = None
+
+        super().__init__(*args, **kwargs)
+
+        # ==================================================
+        # COORDINATION — MODE AUTHORITY AND ENCOUNTER STATE
+        # ==================================================
+
+        self._coordination_enabled = self.declare_parameter(
+            "coordination_enabled",
+            False,
+        ).value
+
+        self._coordinated_encounter = None
+        self._accepted_mode_c_start = None
+        self._mode_c_clear_decision = None
+        self._pending_coordinated_resolution = None
+
+        # ==================================================
+        # COORDINATION — SUPERVISOR STATE UPDATES
+        # ==================================================
+
+        self._mode_coordination = CollaborationModeClient(
+            self,
+            on_state_updated=self._on_coordination_state_updated,
+        )
+
+        # ==================================================
+        # MODE C — INITIAL ROUTE AND DETOUR REVIEW
+        # ==================================================
+
+        self._initialize_mode_c_path_resume()
 
 # ============================================================
 # PUBLIC MANAGER INTERFACES

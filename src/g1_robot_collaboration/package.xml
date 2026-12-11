@@ -41,6 +41,7 @@
   <test_depend>ament_lint_common</test_depend>
 
   <exec_depend>g1_social_common</exec_depend>
+  <exec_depend>g1_navigation_coordination</exec_depend>
   <export>
     <build_type>ament_python</build_type>
   </export>

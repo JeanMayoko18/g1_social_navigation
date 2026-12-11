@@ -595,7 +595,12 @@ class Nav2HandoffMixin:
     # --------------------------------------------------
 
     def _try_direct_nav2_handoff(self):
-        """Start Nav2 only after exact social and stop barriers."""
+        """Apply shared execution guards and submit the Gate START."""
+
+        # ==================================================
+        # COMMON — EXECUTION GUARDS
+        # ==================================================
+
         if self._nav_phase not in {
             "DIRECT_NAV2_WAIT_MASK",
             "DIRECT_NAV2_WAIT_STOP",
@@ -612,16 +617,8 @@ class Nav2HandoffMixin:
             or self.pending_terminal_stop is not None
             or self._control is not None
             or self._generation is not None
-            or getattr(
-                self,
-                "uncertain_generation_request_id",
-                "",
-            )
-            or getattr(
-                self,
-                "pending_generation_request_id",
-                "",
-            )
+            or getattr(self, "uncertain_generation_request_id", "")
+            or getattr(self, "pending_generation_request_id", "")
         ):
             return False
 
@@ -630,21 +627,13 @@ class Nav2HandoffMixin:
 
         autonomous_fallback = bool(
             self._episode_mode == "C"
-            and getattr(
-                self,
-                "_hri_nav_fallback_active",
-                False,
-            )
+            and getattr(self, "_hri_nav_fallback_active", False)
         )
 
         if not autonomous_fallback and (
             self.pending_hri_close is not None
             or self.dialogue_audio_recovery_pending
-            or getattr(
-                self,
-                "pending_dialogue_request_id",
-                "",
-            )
+            or getattr(self, "pending_dialogue_request_id", "")
         ):
             return False
 
@@ -656,34 +645,36 @@ class Nav2HandoffMixin:
             and (
                 self.motion_state_stamp_sec is None
                 or self.motion_state_stamp_sec
-                    < self.stop_request_stamp_sec
+                < self.stop_request_stamp_sec
             )
         ):
             return False
 
-        mode = str(
-            self._episode_mode or ""
-        ).strip().upper()
+        mode = str(self._episode_mode or "").strip().upper()
+        direction = str(self._direction or "NONE").strip().upper()
 
-        direction = str(
-            self._direction or "NONE"
-        ).strip().upper()
-
-        if mode not in {"C", "D"}:
-            return False
+        # ==================================================
+        # MODE C — AUTONOMOUS NAVIGATION
+        # ==================================================
 
         if mode == "C":
+
             if direction != "NONE":
                 self._fail_direct_nav2_handoff(
                     "MODE_C_DIRECTION_MISMATCH"
                 )
                 return False
 
-        else:
+            reason = "AUTONOMOUS_MODE_C_NAV2_HANDOFF"
+
+        # ==================================================
+        # MODE D — NEGOTIATED NAVIGATION
+        # ==================================================
+
+        elif mode == "D":
+
             finalization = getattr(
-                self,
-                "_directional_finalization",
-                None,
+                self, "_directional_finalization", None
             )
 
             candidate = (
@@ -728,15 +719,16 @@ class Nav2HandoffMixin:
                 return False
 
             if not self._direct_directional_ready():
-                # Adaptation owns the missing-enforcement recovery.
-                # No START is authorized here.
                 return False
 
-        reason = (
-            "CONFIRMED_PASSAGE_NAV2_HANDOFF"
-            if mode == "D"
-            else "AUTONOMOUS_MODE_C_NAV2_HANDOFF"
-        )
+            reason = "CONFIRMED_PASSAGE_NAV2_HANDOFF"
+
+        else:
+            return False
+
+        # ==================================================
+        # COMMON — GATE TRANSACTION
+        # ==================================================
 
         try:
             request_id = self._command(
@@ -744,6 +736,7 @@ class Nav2HandoffMixin:
                 reason,
                 path_id="",
             )
+
         except RuntimeError as exc:
             self._fail_direct_nav2_handoff(
                 f"START_SUBMISSION_FAILED:{exc}"
@@ -751,8 +744,6 @@ class Nav2HandoffMixin:
             return False
 
         if not request_id:
-            # NegotiatedAdaptationMixin can take ownership
-            # of a failed directional preparation.
             if getattr(self, "_adaptation", None) is None:
                 self._fail_direct_nav2_handoff(
                     "START_NOT_PUBLISHED"
@@ -771,22 +762,17 @@ class Nav2HandoffMixin:
         )
 
         return True
-
-
+    
 class ProtectedNav2HandoffMixin:
-    """Preserve adaptation and directional recovery ownership."""
-
+    """Preserve adaptation, directional recovery and coordinated N-C review."""
 
     # --------------------------------------------------
     # PROTECTED BEGIN DIRECT NAV2 HANDOFF
     # --------------------------------------------------
 
     def _begin_direct_nav2_handoff(self, direction):
-        """Prevent an earlier release call from continuing into Mode C."""
-        if (
-            self._adaptation_enabled
-            and self._adaptation is not None
-        ):
+        """Defer handoff preparation while adaptation owns the episode."""
+        if self._adaptation_enabled and self._adaptation is not None:
             return False
 
         return super()._begin_direct_nav2_handoff(direction)
@@ -796,9 +782,18 @@ class ProtectedNav2HandoffMixin:
     # --------------------------------------------------
 
     def _try_direct_nav2_handoff(self):
-        """Apply the two-attempt D policy before the ordinary START."""
+        """Select the coordinated route and bind a submitted START to its encounter."""
+
+        # ==================================================
+        # COMMON — ADAPTATION OWNERSHIP
+        # ==================================================
+
         if self._adaptation is not None:
             return False
+
+        # ==================================================
+        # MODE D — DIRECTIONAL RECOVERY
+        # ==================================================
 
         if self._episode_mode == "D":
             if not self._drive_directional_attempts(
@@ -806,4 +801,101 @@ class ProtectedNav2HandoffMixin:
             ):
                 return False
 
-        return super()._try_direct_nav2_handoff()
+        # ==================================================
+        # MODE C — COORDINATED ROUTE REVIEW
+        # ==================================================
+
+        state = self._mode_coordination.state
+
+        if self._episode_mode == "C" and self._scope:
+
+            if self._mode_coordination.observation_exit_pending:
+                return False
+
+            if (
+                state is None
+                or state.mode in {"N-A", "N-B"}
+            ):
+                return False
+        
+        coordinated_c = (
+            self._episode_mode == "C"
+            and state is not None
+            and state.mode == "N-C"
+        )
+
+        encounter_id = None
+        if coordinated_c:
+            encounter_id = self._current_coordinated_encounter_id()
+
+        key = self._initial_resume_key
+        detour = None
+
+        if coordinated_c and key is None:
+            return False
+
+        if key is not None:
+            if (
+                not coordinated_c
+                or self.active_navigation_goal_id != key.goal
+                or encounter_id != key.encounter
+                or state.supervisor_session_id != key.session
+            ):
+                self._initial_resume_key = None
+                return False
+
+            current_key = self._mode_c_resume_key()
+            if current_key is None:
+                return False
+
+            if current_key != key:
+                self._initial_resume_key = None
+                return False
+
+            if key == self._submitted_resume_key:
+                return False
+
+            # Prefer the initial route. If it is blocked again, require
+            # matching social and geometric evidence for the alternative.
+            if not self._initial_path_ready(key):
+                detour = self._current_executable_detour()
+                if detour is None:
+                    return False
+
+        # ==================================================
+        # COMMON — SHARED EXECUTION GUARDS AND GATE HANDOFF
+        # ==================================================
+
+        if not super()._try_direct_nav2_handoff():
+            return False
+
+        # ==================================================
+        # MODE C — START AND ENCOUNTER CORRELATION
+        # ==================================================
+
+        pending = self._control
+        if (
+            encounter_id
+            and pending is not None
+            and pending.get("action") == "START"
+            and pending.get("goal") == self.active_navigation_goal_id
+            and pending.get("request_id")
+        ):
+            pending["encounter_id"] = encounter_id
+
+            if key is not None:
+                self._path_recheck.mark_submitted(key)
+                self._submitted_resume_key = key
+                self._initial_resume_key = None
+
+                route = "INITIAL" if detour is None else "DETOUR_AVAILABLE"
+                path_id = "" if detour is None else detour.path_id
+
+                self.get_logger().info(
+                    "[MODE C] Coordinated START submitted | "
+                    f"goal={key.goal} | encounter={key.encounter} | "
+                    f"hold={key.hold} | request={pending['request_id']} | "
+                    f"route={route} | reviewed_path={path_id}"
+                )
+
+        return True
