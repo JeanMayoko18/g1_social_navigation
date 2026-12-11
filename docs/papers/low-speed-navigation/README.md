@@ -8,6 +8,281 @@ The navigation system architecture showing command execution, sensor and state a
 
 ![Unitree G1 navigation architecture](figures/g1_navigation_architecture.png)
 
+## Navigation architecture
+
+![Unitree G1 navigation architecture showing command execution, sensor and state adaptation, and the TF chain from map to LiDAR](figures/g1_navigation_architecture.png)
+
+The navigation architecture integrates the Unitree G1 humanoid with the ROS 2 Navigation Stack (Nav2) through a modular closed-loop pipeline. It separates navigation planning, command selection, locomotion execution, sensor processing, state estimation, and localization.
+
+Three complementary adaptation mechanisms are integrated into the architecture:
+
+- **Temporal adaptation ($C_T$):** aligns sensor and state timestamps with ROS time.
+- **Odometry correction ($C_O$):** corrects systematic errors in the robot's motion estimate.
+- **Velocity-command compensation ($C_U$):** compensates for repeatable lateral and heading deviations during locomotion.
+
+Command compensation and odometry correction can be enabled independently. This allows uncorrected and corrected configurations to be evaluated without redesigning the navigation stack.
+
+### 1. Navigation planning and control
+
+A navigation mission begins with a target pose expressed in the global `map` frame. Nav2 computes a global path and generates local velocity commands using:
+
+- The occupancy map provided by the map server.
+- Global localization provided by AMCL.
+- Local odometry and estimated robot velocity.
+- LiDAR observations integrated into the navigation costmaps.
+- The configured planner, controller, and recovery behaviours.
+
+The resulting velocity command is published on `/cmd_vel`.
+
+### 2. Command selection
+
+The command multiplexer (`twist_mux`) manages velocity requests originating from different sources.
+
+| Command source | Topic | Purpose |
+|---|---|---|
+| Nav2 | `/cmd_vel` | Autonomous navigation |
+| Teleoperation | `/cmd_vel_teleop` | Manual robot control |
+| Calibration trials | `/cmd_vel_umbmark` | Controlled motion experiments |
+
+The multiplexer selects an active command according to the configured priorities and timeouts. Its output is published on `/cmd_vel_mux`.
+
+This mechanism allows autonomous navigation, manual control, and calibration experiments to share a common locomotion execution interface.
+
+### 3. Optional velocity-command compensation
+
+The velocity-command compensation module ($C_U$) addresses repeatable discrepancies between commanded and executed motion, particularly lateral drift and heading deviation during low-speed locomotion.
+
+The correction modifies the requested velocity before it reaches the locomotion controller.
+
+Depending on the selected calibration profile, the compensation can use:
+
+- Constant correction models.
+- Proportional correction models.
+- Affine correction models.
+- Velocity-dependent scaling of compensation terms.
+
+The corrected command can be expressed generically as:
+
+$$
+\mathbf{u}_{c}
+=
+\mathbf{u}
++
+\Delta\mathbf{u}(\mathbf{u};\boldsymbol{\theta}_U)
+$$
+
+where $\mathbf{u}$ is the requested velocity, $\Delta\mathbf{u}$ is the estimated compensation, and $\boldsymbol{\theta}_U$ contains the selected calibration parameters.
+
+When command compensation is disabled, the module operates in pass-through mode:
+
+$$
+\mathbf{u}_{c} = \mathbf{u}
+$$
+
+The output interface `/cmd_vel_nav_scaled` remains available in both configurations, preserving compatibility with the downstream command pipeline.
+
+### 4. Command interface and locomotion execution
+
+The QoS adapter provides a compatible ROS 2 command interface between the navigation pipeline and the locomotion bridge.
+
+The resulting velocity command is forwarded through:
+
+`/cmd_vel_rlsar`
+
+The locomotion bridge translates planar velocity requests into commands compatible with the selected locomotion backend.
+
+Supported backends include:
+
+- Native Unitree LOCO locomotion control.
+- Custom reinforcement-learning locomotion policies.
+
+The selected backend manages the robot's balance, joint coordination, stepping, and walking behaviour.
+
+Nav2 remains independent of the internal joint-level locomotion implementation.
+
+### 5. Robot state and sensor acquisition
+
+During motion execution, the robot continuously provides odometry and LiDAR measurements.
+
+These measurements serve two complementary purposes:
+
+- Estimating the robot's motion and position.
+- Observing the surrounding environment for localization and obstacle avoidance.
+
+The resulting state and perception information closes the navigation control loop.
+
+### 6. Temporal adaptation
+
+Robot-generated timestamps may originate from a time reference that differs from ROS time.
+
+The temporal adaptation mechanism ($C_T$) converts timestamps into the ROS time reference used by the navigation system.
+
+This supports temporal consistency between:
+
+- Odometry measurements.
+- LiDAR observations.
+- TF transformations.
+- Localization estimates.
+- Navigation state feedback.
+
+Temporal adaptation is distinct from spatial odometry correction and velocity-command compensation. It addresses timestamp consistency rather than systematic motion deviations.
+
+### 7. Optional odometry correction
+
+The odometry correction mechanism ($C_O$) addresses systematic errors in the estimated planar motion of the robot.
+
+For the DOG odometry pipeline, the relevant interfaces are:
+
+| Interface | Topic |
+|---|---|
+| Uncorrected planar odometry | `/dog_odom_2d` |
+| Calibrated odometry | `/odom_dog_calibrated` |
+
+The navigation system can use either an uncorrected or a corrected odometry source, depending on the selected experimental configuration.
+
+Odometry correction modifies the estimated motion of the robot. It does not directly modify the velocity commands sent to the locomotion controller.
+
+This distinction allows odometry correction and command compensation to be evaluated independently.
+
+### 8. LiDAR processing
+
+The LiDAR processing pipeline transforms the acquired point cloud into a planar laser scan compatible with the navigation stack.
+
+The resulting scan is published on `/scan` and distributed to:
+
+- AMCL for map-based localization.
+- Nav2 costmaps for obstacle detection and avoidance.
+
+Sensor transformations are maintained through the ROS 2 TF framework.
+
+### 9. Localization and navigation feedback
+
+AMCL estimates the global pose of the robot by combining:
+
+- The static occupancy map.
+- Local odometry for motion prediction.
+- LiDAR observations for measurement updates.
+
+AMCL provides the `map -> odom` transformation, while the selected odometry pipeline provides the local motion estimate associated with `odom -> base_footprint`.
+
+The navigation controller uses the updated localization, velocity estimates, and obstacle observations to continuously adjust its commands until the navigation goal is reached or the mission is terminated.
+
+The complete process therefore operates as a closed-loop navigation system.
+
+### 10. Transformation tree
+
+The transformation chain connects the global navigation reference frame to the robot and its LiDAR sensor.
+
+```text
+map
+ └── odom
+      └── base_footprint
+           └── pelvis
+                └── torso_link
+                     └── mid360_link
+                          └── livox_frame
+```
+
+This organization enables localization, robot motion estimation, and sensor observations to be expressed in consistent coordinate frames.
+
+### 11. Calibration configurations
+
+The modular architecture supports independent activation of odometry correction and velocity-command compensation.
+
+| Configuration | Odometry correction ($C_O$) | Command compensation ($C_U$) |
+|---|:---:|:---:|
+| Uncorrected baseline | Disabled | Disabled |
+| Odometry-only | Enabled | Disabled |
+| Command-only | Disabled | Enabled |
+| Combined | Enabled | Enabled |
+
+Temporal adaptation remains applicable whenever timestamp conversion is required by the selected sensor and state interfaces.
+
+All configurations retain the same navigation, localization, and locomotion execution principles, allowing the effects of individual corrections to be investigated.
+
+### 12. Calibration and experimental workflow
+
+The calibration workflow separates parameter identification from runtime application.
+
+1. Select the robot platform, locomotion backend, sensor configuration, and odometry source.
+2. Disable the correction mechanisms under investigation to establish an uncorrected reference.
+3. Execute controlled translation and rotation trials.
+4. Measure discrepancies between commanded motion, executed motion, and odometric estimates.
+5. Estimate the corresponding odometry and velocity-command correction parameters.
+6. Store the identified parameters in reusable calibration profiles.
+7. Enable the selected corrections during navigation.
+8. Evaluate navigation performance under repeatable experimental conditions.
+
+Calibration parameters should be associated with the robot platform, locomotion backend, and operating conditions under which they were identified.
+
+The architecture allows previously identified corrections to be reused, disabled, or replaced without repeating the calibration trials for every navigation mission.
+
+### 13. Enabling and disabling calibration
+
+Velocity-command compensation and odometry correction are independently configurable.
+
+#### Velocity-command compensation
+
+The locomotion calibration node uses the following parameter:
+
+| Parameter | Value | Behaviour |
+|---|---|---|
+| `enable_calibration` | `false` | Unmodified velocity-command forwarding |
+| `enable_calibration` | `true` | Apply the selected compensation profile |
+
+The global bringup exposes this setting through:
+
+```text
+enable_locomotion_calibration:=false
+enable_locomotion_calibration:=true
+```
+
+The active configuration can be inspected with:
+
+```bash
+ros2 param get /locomotion_calibration_node enable_calibration
+```
+
+When disabled, the calibration node preserves its input and output interfaces and forwards the velocity command without applying compensation.
+
+#### Odometry correction
+
+The G1 hardware configuration provides different odometry sources.
+
+| Odometry source | Description |
+|---|---|
+| `dog` | Uncorrected DOG odometry |
+| `dogc` | Calibrated DOG odometry |
+
+Example hardware configurations:
+
+```bash
+# Uncorrected DOG odometry
+bash scripts/launch_g1_hardware.sh hardware livox dog
+
+# Calibrated DOG odometry
+bash scripts/launch_g1_hardware.sh hardware livox dogc
+```
+
+The DOG odometry calibration node exposes its correction state through:
+
+```bash
+ros2 param get /dog_odom_calibration_node enable_calibration
+```
+
+The odometry source and command-compensation setting should be selected independently according to the experimental configuration.
+
+#### Experimental configuration matrix
+
+| Configuration | Odometry source | `enable_locomotion_calibration` |
+|---|---|---|
+| Uncorrected baseline | `dog` | `false` |
+| Odometry-only | `dogc` | `false` |
+| Command-only | `dog` | `true` |
+| Combined | `dogc` | `true` |
+
+The parameters should be configured before launching the corresponding experiment. Runtime parameter changes should only be used when explicitly supported by the implementation.
+
 ## Mission completion
 
 The table below reproduces the mission outcomes reported in the paper. Each entry gives the number of missions that reached the goal over all trials assigned to that condition. Combined and Odom-only use the same calibrated odometry. Command compensation is enabled in Combined and disabled in Odom-only. Dog uses uncorrected odometry, and `g1_nav` is the external navigation baseline.
