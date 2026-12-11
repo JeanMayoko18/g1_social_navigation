@@ -4,12 +4,6 @@ The study comprises 64 physical navigation trials with the Unitree G1 in two ind
 
 ## Navigation architecture
 
-The navigation system architecture showing command execution, sensor and state adaptation, and the TF chain from map to LiDAR
-
-![Unitree G1 navigation architecture](figures/g1_navigation_architecture.png)
-
-## Navigation architecture
-
 ![Unitree G1 navigation architecture showing command execution, sensor and state adaptation, and the TF chain from map to LiDAR](figures/g1_navigation_architecture.png)
 
 The navigation architecture integrates the Unitree G1 humanoid with the ROS 2 Navigation Stack (Nav2) through a modular closed-loop pipeline. It separates navigation planning, command selection, locomotion execution, sensor processing, state estimation, and localization.
