@@ -24,8 +24,11 @@ Constraints:
 from g1_social_common.collaboration_states import (
     STATE_STOPPING_FOR_SOCIAL_CONFLICT,
 )
+
 from g1_social_common.social_navigation_events import (
+    SOCIAL_EVENT_CLEAR,
     SOCIAL_EVENT_INTRUSION_CONFIRMED,
+    SOCIAL_EVENT_OBSERVATION_LOST,
     normalize_social_navigation_event,
 )
 
@@ -33,21 +36,253 @@ from g1_social_common.social_navigation_events import (
 class SocialEventsMixin:
     """Manage social event admission and episode initialization."""
 
-    def _on_social_decision(self, msg):
-        """Admit an intrusion while preserving same-person consent."""
+    def _sync_coordinated_encounter(self):
+        """Bind an admitted social episode to its supervisor encounter."""
+        state = self._mode_coordination.state
+        if state is None:
+            return
 
-        # --------------------------------------------------
-        # 1. EVENT ADMISSION AND VALIDATION
-        # --------------------------------------------------
+        if state.mode not in ("N-C", "N-D") or not state.encounter_id:
+            self._coordinated_encounter = None
+            return
 
-        event = normalize_social_navigation_event(msg.event)
+        encounter_key = (state.supervisor_session_id, state.encounter_id)
+        goal_id = str(self.active_navigation_goal_id or "").strip()
+        goal_key = (goal_id, self._goal_epoch)
 
-        if event != SOCIAL_EVENT_INTRUSION_CONFIRMED:
+        bound = self._coordinated_encounter
+        if bound is not None:
+            if bound[:2] == encounter_key:
+                # The initial person may have been replaced on the detour.
+                # A different goal must wait for its own encounter.
+                return
+            self._coordinated_encounter = None
+
+        if not goal_id or not self._scope or self._scope[0] != goal_id:
+            return
+
+        # Establish the first binding when the supervisor confirms N-C.
+        if state.mode != "N-C":
+            return
+
+        decision = self.latest_social_decision
+        if decision is None or not self._is_fresh_social_decision(decision):
+            return
+
+        state_stamp_ns = (
+            state.stamp.sec * 1_000_000_000 + state.stamp.nanosec
+        )
+        if state_stamp_ns <= self._goal_epoch:
+            return
+
+        #generation = getattr(decision, "identity_generation", 0)
+        generation = decision.identity_generation
+        if generation <= 0 or state.initial_identity_generation <= 0:
+            return
+
+        observed_identity = (
+            decision.tracking_session_id,
+            decision.person_id,
+            generation,
+        )
+        confirmed_identity = (
+            state.initial_tracking_session_id,
+            state.initial_person_id,
+            state.initial_identity_generation,
+        )
+        if observed_identity != confirmed_identity:
+            return
+
+        self._coordinated_encounter = encounter_key + goal_key
+
+        self.get_logger().info(
+            "[COORDINATION] Social encounter bound | "
+            f"goal={goal_id} | encounter={state.encounter_id} | "
+            f"person={decision.person_id} | generation={generation}"
+        )
+
+    def _current_coordinated_encounter_id(self):
+        """Return the encounter bound to the current supervisor and goal."""
+        bound = self._coordinated_encounter
+        state = self._mode_coordination.state
+
+        if bound is None or state is None:
+            return None
+
+        goal_id = str(self.active_navigation_goal_id or "").strip()
+        current = (
+            state.supervisor_session_id,
+            state.encounter_id,
+            goal_id,
+            self._goal_epoch,
+        )
+        if bound != current or state.mode not in ("N-C", "N-D"):
+            return None
+
+        return state.encounter_id
+
+    def _request_coordinated_dialogue(
+        self,
+        *,
+        encounter_id: str,
+        reason: str,
+        human_blockage_confirmed: bool,
+        negotiation_can_free_passage: bool,
+    ) -> bool:
+        """Request N-D for a blockage assessed during the current encounter."""
+        if self.interaction != "dialogue":
+            return False
+
+        if not encounter_id or encounter_id != self._current_coordinated_encounter_id():
+            return False
+
+        return self._mode_coordination.request_dialogue(
+            encounter_id=encounter_id,
+            reason=reason,
+            human_blockage_confirmed=human_blockage_confirmed,
+            negotiation_can_free_passage=negotiation_can_free_passage,
+        )
+    
+    def _on_mode_c_clear(self, msg):
+        """Record complete social clearance for the active N-C encounter."""
+        state = self._mode_coordination.state
+        encounter_id = self._current_coordinated_encounter_id()
+
+        if (
+            state is None
+            or state.mode != "N-C"
+            or not encounter_id
+            or self.pending_terminal_stop is not None
+            or not self._scope
+        ):
             return
 
         if not self._is_fresh_social_decision(msg):
             return
+        if not self._validate_participant_context(msg, SOCIAL_EVENT_CLEAR):
+            return
 
+        try:
+            producer, episode, sequence = msg.decision_id.split(":")
+            sequence = int(sequence)
+        except (AttributeError, TypeError, ValueError):
+            return
+
+        goal_id = str(self.active_navigation_goal_id or "").strip()
+        if (
+            not goal_id
+            or msg.navigation_goal_id != goal_id
+            or self._scope[:3] != (goal_id, producer, episode)
+            or sequence <= self._watermarks.get(producer, 0)
+        ):
+            return
+
+        stamp = msg.header.stamp
+        stamp_ns = stamp.sec * 1_000_000_000 + stamp.nanosec
+        if stamp_ns <= self._goal_epoch:
+            return
+
+        # The primary person can change during a multi-person encounter.
+        # The participant array must still include the admitted actor.
+        actor = self._scope[3:5]
+        if not any(
+            (person.tracking_session_id, person.person_id) == actor
+            for person in msg.participants
+        ):
+            return
+
+        self._watermarks[producer] = sequence
+        self._mode_c_clear_decision = msg
+
+        self.get_logger().info(
+            "[MODE C] Social clearance observed | "
+            f"goal={goal_id} | encounter={encounter_id} | "
+            f"decision={msg.decision_id}"
+        )
+
+    def _on_social_decision(self, msg):
+        """Route social evidence and bind accepted clearance to its encounter."""
+        event = normalize_social_navigation_event(msg.event)
+
+        if event == SOCIAL_EVENT_CLEAR:
+            previous = self._mode_c_clear_decision
+            self._on_mode_c_clear(msg)
+
+            if self._mode_c_clear_decision is msg and previous is not msg:
+                state = self._mode_coordination.state
+                self._social_clear_binding = (
+                    state.supervisor_session_id,
+                    state.encounter_id,
+                    self.active_navigation_goal_id,
+                    self._goal_epoch,
+                    self._scope,
+                )
+            return
+
+        if event == SOCIAL_EVENT_OBSERVATION_LOST:
+            self._on_mode_c_observation_lost(msg)
+            return
+
+        if event == SOCIAL_EVENT_INTRUSION_CONFIRMED:
+            sequence = self._current_mode_c_event_sequence(msg)
+            if (
+                sequence is not None
+                and self._validate_participant_context(msg, event)
+            ):
+                self._invalidate_mode_c_clearance()
+
+            # Intrusion admission owns its own sequence watermark.
+            self._on_intrusion_confirmed(msg)
+
+    def _current_mode_c_event_sequence(self, msg):
+        """Return the sequence of a fresh event for the active social episode."""
+        scope = self._scope
+        if not scope or not self._is_fresh_social_decision(msg):
+            return None
+
+        if msg.navigation_goal_id != self.active_navigation_goal_id:
+            return None
+
+        try:
+            producer, episode, number = msg.decision_id.split(":")
+            number = int(number)
+        except (AttributeError, TypeError, ValueError):
+            return None
+
+        if scope[:3] != (self.active_navigation_goal_id, producer, episode):
+            return None
+
+        stamp = msg.header.stamp
+        stamp_ns = stamp.sec * 1_000_000_000 + stamp.nanosec
+        if (
+            stamp_ns <= self._goal_epoch
+            or number <= self._watermarks.get(producer, 0)
+        ):
+            return None
+
+        return number
+
+    def _invalidate_mode_c_clearance(self):
+        """Require fresh social and path evidence for the current hold."""
+        self._mode_c_clear_decision = None
+        self._social_clear_binding = None
+        self._path_recheck.reset()
+
+    def _on_mode_c_observation_lost(self, msg):
+        """Revoke restart evidence when observation of the episode is lost."""
+        sequence = self._current_mode_c_event_sequence(msg)
+        if sequence is None:
+            return
+
+        producer = self._scope[1]
+        self._watermarks[producer] = sequence
+        self._invalidate_mode_c_clearance()
+        
+    def _on_intrusion_confirmed(self, msg):
+        """Admit an intrusion while preserving same-person consent."""
+        if not self._is_fresh_social_decision(msg):
+            return
+        
         try:
             producer, episode, number = str(msg.decision_id).split(":")
             number = int(number)
@@ -78,17 +313,26 @@ class SocialEventsMixin:
         # 2. EVENT ORDERING AND EPISODE IDENTITY
         # --------------------------------------------------
 
+        goal_id = str(self.active_navigation_goal_id or "").strip()
+        if not goal_id or stamp_ns <= self._goal_epoch:
+            return
+
+        # Preserve admission of an intrusion with no explicit goal.
+        # Reject an event explicitly attributed to another goal.
+        event_goal_id = str(msg.navigation_goal_id or "").strip()
+        if event_goal_id and event_goal_id != goal_id:
+            return
+
         if number <= self._watermarks.get(producer, 0):
             return
 
         self._watermarks[producer] = number
-
-        goal_id = str(self.active_navigation_goal_id or "").strip()
-
-        if not goal_id or stamp_ns <= self._goal_epoch:
-            return
-
         scope = (goal_id, producer, episode, tracking, person)
+
+        # A fresh conflict in the active episode invalidates its social CLEAR.
+        # The primary person can change during a multi-person encounter.
+        if self._scope and self._scope[:3] == (goal_id, producer, episode):
+            self._mode_c_clear_decision = None
 
         if scope in self._handled or scope == self._scope:
             return
@@ -277,9 +521,13 @@ class SocialEventsMixin:
 
         # A new interruption still requires a real Gate hold
         # and fresh physical-stop evidence.
+        # A new interruption requires its own Gate hold and social clearance.
         self.nav2_cancel_requested = True
         self.nav2_cancel_confirmed = False
         self.pending_stop_hold_request_id = ""
+        self._confirmed_social_hold = None
+        self._mode_c_clear_decision = None
+
         self.stable_stop_confirmed = False
         self.motion_state_received_at = None
         self.motion_state_stamp_sec = None
@@ -308,5 +556,7 @@ class SocialEventsMixin:
             STATE_STOPPING_FOR_SOCIAL_CONFLICT,
             reason="NEW_SOCIAL_INTRUSION",
         )
+
+        self._sync_coordinated_encounter()
 
         self._publish_wait("NEW_SOCIAL_INTRUSION")

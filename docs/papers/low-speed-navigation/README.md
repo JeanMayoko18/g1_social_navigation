@@ -58,11 +58,7 @@ Depending on the selected calibration profile, the compensation can use:
 The corrected command can be expressed generically as:
 
 $$
-\mathbf{u}_{c}
-=
-\mathbf{u}
-+
-\Delta\mathbf{u}(\mathbf{u};\boldsymbol{\theta}_U)
+\mathbf{u}_{c} = \mathbf{u} + \Delta\mathbf{u}(\mathbf{u};\boldsymbol{\theta}_{U})
 $$
 
 where $\mathbf{u}$ is the requested velocity, $\Delta\mathbf{u}$ is the estimated compensation, and $\boldsymbol{\theta}_U$ contains the selected calibration parameters.

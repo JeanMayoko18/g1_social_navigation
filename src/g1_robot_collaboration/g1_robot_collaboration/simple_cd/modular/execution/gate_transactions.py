@@ -356,6 +356,44 @@ class GateTransactionsMixin:
 
         return request_id
 
+    def _record_confirmed_social_hold(self, goal_id, request_id):
+        """Remember which Gate WAIT was confirmed for this social episode."""
+        if not goal_id or not request_id or self._scope is None:
+            return
+
+        self._confirmed_social_hold = (
+            goal_id,
+            self._goal_epoch,
+            self._scope,
+            request_id,
+        )
+
+    def _current_mode_c_hold_id(self):
+        """Return the confirmed WAIT ID for the current coordinated N-C stop."""
+        hold = self._confirmed_social_hold
+        if hold is None or self.pending_terminal_stop is not None:
+            return None
+
+        goal_id, goal_epoch, scope, request_id = hold
+        if (
+            goal_id != self.active_navigation_goal_id
+            or goal_epoch != self._goal_epoch
+            or scope != self._scope
+            or not self.nav2_cancel_confirmed
+            or not self.stable_stop_confirmed
+        ):
+            return None
+
+        state = self._mode_coordination.state
+        if state is None or state.mode != "N-C":
+            return None
+
+        encounter_id = self._current_coordinated_encounter_id()
+        if not encounter_id or encounter_id != state.encounter_id:
+            return None
+
+        return request_id
+    
     # --------------------------------------------------
     # ORDINARY GATE RESULT RECONCILIATION
     # --------------------------------------------------
@@ -419,6 +457,7 @@ class GateTransactionsMixin:
         )
 
         if social_hold_confirmed:
+            self._record_confirmed_social_hold(goal_id, request_id)
             self.nav2_cancel_confirmed = True
 
             if matches_pending:
@@ -426,7 +465,7 @@ class GateTransactionsMixin:
 
             self._evaluate_stop_barrier()
             return
-
+        
         if not matches_pending:
             return
 
@@ -500,6 +539,20 @@ class GateTransactionsMixin:
             if status != "ACCEPTED":
                 return
 
+            self._accepted_mode_c_start = None
+            encounter_id = pending.get("encounter_id")
+            if (
+                encounter_id
+                and self._nav_phase == "DIRECT_NAV2_START_PENDING"
+                and encounter_id == self._current_coordinated_encounter_id()
+            ):
+                self._accepted_mode_c_start = (
+                    goal_id,
+                    encounter_id,
+                    request_id,
+                    self.get_clock().now().nanoseconds,
+                )
+
             self._control = None
 
             self.initial_start_authorized_goal_id = goal_id
@@ -516,6 +569,8 @@ class GateTransactionsMixin:
             self.get_logger().info(
                 "[NAV2 HANDOFF] START accepted | "
                 f"goal={goal_id} | "
+                f"request={request_id} | "
+                f"encounter={pending.get('encounter_id') or 'unbound'} | "
                 "physical_execution_confirmed=False"
             )
             return
@@ -597,94 +652,156 @@ class ProtectedGateTransactionsMixin:
     # --------------------------------------------------
 
     def _on_gate_command_result(self, msg):
-        """Route Gate results to their existing transaction owners.
-
-        Preserve the original dispatch priority:
-
-        1. Initial autonomous navigation abort.
-        2. Directional execution failure.
-        3. Existing social same-goal retry.
-        4. New social same-goal retry.
-        5. Negotiated adaptation transaction.
-        6. Ordinary Gate transaction reconciliation.
-
-        Each policy helper returns True when it consumes
-        the result, including intentionally ignored results
-        owned by that policy.
-        """
-
-        data = self._json(
-            msg,
-            "navigation_goal_gate",
-        )
-
+        """Reconcile a Gate result with its goal, command and social hold."""
+        data = self._json(msg, "navigation_goal_gate")
         if data is None:
-            return super()._on_gate_command_result(msg)
+            return
 
-        goal_id = str(
-            data.get("navigation_goal_id") or ""
-        ).strip()
+        goal_id = str(data.get("navigation_goal_id") or "").strip()
+        action = str(data.get("action") or "").strip().upper()
+        status = str(data.get("status") or "").strip().upper()
+        request_id = str(data.get("request_id") or "").strip()
+
+        if action == "GOAL_READY" and status == "READY" and goal_id:
+            self._ready_goals.add(goal_id)
 
         if goal_id != self.active_navigation_goal_id:
-            return super()._on_gate_command_result(msg)
-
-        action = str(
-            data.get("action") or ""
-        ).strip().upper()
-
-        status = str(
-            data.get("status") or ""
-        ).strip().upper()
-
-        reason = str(
-            data.get("reason") or ""
-        ).strip().upper()
-
-        request_id = str(
-            data.get("request_id") or ""
-        ).strip()
-
-        # ----------------------------------------------
-        # INITIAL AUTONOMOUS NAVIGATION ABORT
-        # ----------------------------------------------
-        if self._on_initial_nav2_abort_result(data):
             return
 
-        # ----------------------------------------------
-        # DIRECTIONAL EXECUTION FAILURE
-        # ----------------------------------------------
-        if self._on_directional_execution_failure(
-            goal_id,
-            action,
-            status,
-            reason,
-            request_id,
-        ):
+        if action == "GOAL_READY" and status == "READY":
+            self.gate_ready_goal_id = goal_id
             return
 
-        # ----------------------------------------------
-        # EXISTING AND NEW SOCIAL SAME-GOAL RETRIES
-        # ----------------------------------------------
-        if self._on_social_nav2_retry_result(
-            goal_id,
-            action,
-            status,
-            reason,
-            request_id,
-        ):
+        pending = self._control
+        matches_pending = bool(
+            pending is not None
+            and pending["goal"] == goal_id
+            and pending["action"] == action
+            and pending["request_id"] == request_id
+        )
+
+        # The initial social hold has its own request ID. Its confirmation
+        # can arrive while no general control transaction is pending.
+        social_hold_confirmed = bool(
+            not self._released
+            and action == "WAIT"
+            and status == "HOLD_CONFIRMED"
+            and request_id
+            and request_id == self.pending_stop_hold_request_id
+            and (pending is None or matches_pending)
+        )
+
+        if social_hold_confirmed:
+            self._record_confirmed_social_hold(goal_id, request_id)
+            self.nav2_cancel_confirmed = True
+
+            if matches_pending:
+                self._control = None
+
+            self._evaluate_stop_barrier()
             return
 
-        # ----------------------------------------------
-        # NEGOTIATED ADAPTATION TRANSACTION
-        # ----------------------------------------------
-        if self._on_adaptation_gate_result(
-            action,
-            status,
-            request_id,
-        ):
+        if not matches_pending:
             return
 
-        # ----------------------------------------------
-        # ORDINARY GATE TRANSACTIONS
-        # ----------------------------------------------
-        return super()._on_gate_command_result(msg)
+        if status in {"REJECTED", "EXPIRED"}:
+            self._control = None
+            failure = "GATE_" + str(data.get("reason") or status).strip().upper()
+
+            if self._nav_phase.startswith("DIRECT_NAV2_"):
+                self._fail_direct_nav2_handoff(failure)
+                return
+
+            if action in {"WAIT", "REPLAN", "STOP"}:
+                self.get_logger().error(
+                    "[GOAL GATE] Control rejected | "
+                    f"action={action} | reason={failure}"
+                )
+                return
+
+            self._retry(failure)
+            return
+
+        if action == "WAIT":
+            if status != "HOLD_CONFIRMED":
+                return
+
+            self._control = None
+            self.nav2_cancel_confirmed = True
+
+            if self._nav_phase in {
+                "DIRECT_NAV2_BLOCKED",
+                "DIRECT_NAV2_WAIT_MASK",
+                "DIRECT_NAV2_WAIT_STOP",
+            }:
+                return
+
+            if not self._released:
+                self._nav_phase = "HELD"
+                self._evaluate_stop_barrier()
+                return
+
+            self._nav_phase = "DIRECT_NAV2_BLOCKED"
+            return
+
+        if action == "REPLAN":
+            if status != "HOLD_CONFIRMED":
+                return
+
+            self._control = None
+            self.nav2_cancel_confirmed = True
+
+            if self._released:
+                self._fail_direct_nav2_handoff(
+                    "UNEXPECTED_REPLAN_TRANSACTION"
+                )
+            else:
+                self._nav_phase = "HELD"
+
+            return
+
+        if action == "START":
+            if status != "ACCEPTED":
+                return
+
+            encounter_id = pending.get("encounter_id")
+            direct_start = self._nav_phase == "DIRECT_NAV2_START_PENDING"
+            self._accepted_mode_c_start = None
+
+            # Bind the acknowledgement to the active N-C encounter.
+            # Physical execution is confirmed by subsequent navigation feedback.
+            if direct_start and encounter_id and self._episode_mode == "C":
+                state = self._mode_coordination.state
+                if (
+                    state is not None
+                    and state.mode == "N-C"
+                    and encounter_id == self._current_coordinated_encounter_id()
+                ):
+                    self._accepted_mode_c_start = (
+                        goal_id,
+                        encounter_id,
+                        request_id,
+                        self.get_clock().now().nanoseconds,
+                    )
+
+            self._control = None
+            self.initial_start_authorized_goal_id = goal_id
+            self._execution_sent_at = time.monotonic()
+            self._nav_phase = (
+                "DIRECT_NAV2_STARTING" if direct_start else "STARTING"
+            )
+
+            self.get_logger().info(
+                "[NAV2 HANDOFF] START accepted | "
+                f"goal={goal_id} | "
+                f"request={request_id} | "
+                f"encounter={encounter_id or 'unbound'} | "
+                "physical_execution_confirmed=False"
+            )
+            return
+
+        if action == "STOP" and status == "ACCEPTED":
+            self._control = None
+            return
+
+        

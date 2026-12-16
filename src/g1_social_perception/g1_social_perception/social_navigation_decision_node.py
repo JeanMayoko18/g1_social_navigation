@@ -3055,7 +3055,7 @@ class SocialNavigationDecisionNode(Node):
 
         decision.participants = []
         decision.observation_complete = False
-        decision.tracking_session_id = ""
+        #decision.tracking_session_id = ""
 
         if situation is None:
             return
@@ -3085,7 +3085,8 @@ class SocialNavigationDecisionNode(Node):
 
             decision.participants.append(participant)
 
-            if person_id == decision.person_id:
+            # Events without measured identity may retain participant context.
+            if decision.identity_generation == 0 and person_id == decision.person_id:
                 decision.tracking_session_id = session_id
 
         # Completeness concerns the full current source,
@@ -3250,7 +3251,9 @@ class SocialNavigationDecisionNode(Node):
         decision.event = event
         decision.social_conflict_active = True
 
+        decision.tracking_session_id = zone.tracking_session_id
         decision.person_id = zone.person_id
+        decision.identity_generation = zone.identity_generation
 
         decision.zone_type = zone.zone_type
         decision.tracking_state = zone.tracking_state

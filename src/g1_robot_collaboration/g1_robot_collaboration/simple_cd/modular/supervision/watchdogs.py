@@ -676,6 +676,18 @@ class WatchdogsMixin:
             if phase == "DIRECT_NAV2_STARTING":
                 nav = self.latest_navigation_state
 
+                start = self._accepted_mode_c_start
+                if start is not None and nav is not None:
+                    goal_id, encounter_id, _, accepted_ns = start
+                    if (
+                        nav.navigation_goal_id == goal_id
+                        and encounter_id == self._current_coordinated_encounter_id()
+                    ):
+                        stamp = nav.header.stamp
+                        nav_stamp_ns = stamp.sec * 1_000_000_000 + stamp.nanosec
+                        if nav_stamp_ns <= accepted_ns:
+                            nav = None
+
                 if (
                     nav is not None
                     and nav.navigation_goal_id == self.active_navigation_goal_id
@@ -683,8 +695,29 @@ class WatchdogsMixin:
                     and self.navigation_active
                     and str(self.navigation_state).strip().upper() == "NAVIGATING"
                 ):
-                    self._nav_phase = "DIRECT_NAV2_EXECUTING"
 
+                    if start is not None:
+                        goal_id, encounter_id, request_id, _ = start
+                        if (
+                            goal_id == nav.navigation_goal_id
+                            and encounter_id == self._current_coordinated_encounter_id()
+                        ):
+
+                            self._mode_coordination.publish_navigation_resumed(
+                                encounter_id=encounter_id,
+                                goal_id=goal_id,
+                                request_id=request_id,
+                                navigation_stamp=nav.header.stamp,
+                            )
+                                                        
+                            self.get_logger().info(
+                                "[COORDINATION] Mode-C navigation resumed | "
+                                f"goal={goal_id} | encounter={encounter_id} | "
+                                f"request={request_id}"
+                            )
+                        self._accepted_mode_c_start = None
+
+                    self._nav_phase = "DIRECT_NAV2_EXECUTING"
                     self._transition_to(
                         STATE_NAVIGATING,
                         reason="DIRECT_NAV2_EXECUTION_CONFIRMED",
@@ -858,16 +891,93 @@ class SupervisionDispatchMixin:
     # DISPATCH SUPERVISION TIMER
     # --------------------------------------------------
 
+    def _watch_mode_c_resolution_deadline(self, now):
+        """Bound autonomous resolution until navigation execution is confirmed."""
+        state = self._mode_coordination.state
+        goal_id = str(self.active_navigation_goal_id or "").strip()
+
+        if (
+            state is None
+            or state.mode != "N-C"
+            or not state.encounter_id
+            or not goal_id
+            or not self._scope
+            or self._scope[0] != goal_id
+        ):
+            self._mode_c_wait_key = None
+            self._mode_c_wait_deadline = None
+            return False
+
+        key = (state.supervisor_session_id, state.encounter_id, goal_id)
+
+        # The handoff watchdog sets this phase after observing navigation
+        # execution. A release request or a Gate START ACK is insufficient.
+        if (
+            self._nav_phase == "DIRECT_NAV2_EXECUTING"
+            and self._released
+            and self.navigation_active
+            and str(self.navigation_state).strip().upper() == "NAVIGATING"
+        ):
+            self._mode_c_wait_key = None
+            self._mode_c_wait_deadline = None
+            return False
+
+        if self.pending_terminal_stop is not None:
+            return False
+
+        if self._mode_c_wait_key != key:
+            # Arm only when the local social episode is bound to this
+            # supervisor encounter. A temporary loss of the binding after
+            # arming must not renew the time budget.
+            if self._current_coordinated_encounter_id() != state.encounter_id:
+                return False
+
+            self._mode_c_wait_key = key
+            self._mode_c_wait_deadline = (
+                now + self.social_resolution_timeout_sec
+            )
+            self.get_logger().info(
+                "[MODE C] Resolution deadline armed | "
+                f"goal={goal_id} | encounter={state.encounter_id} | "
+                f"timeout_s={self.social_resolution_timeout_sec}"
+            )
+
+        if now < self._mode_c_wait_deadline:
+            return False
+
+        self.get_logger().warning(
+            "[MODE C] Resolution deadline reached | "
+            f"goal={goal_id} | encounter={state.encounter_id} | "
+            f"phase={self._nav_phase}"
+        )
+        self._request_terminal_stop(
+            reason="MODE_C_RESOLUTION_TIMEOUT"
+        )
+        return True
+
     def _dispatch_supervision_timer(self):
-        """Own all global D waiting deadlines before mixin timers."""
+        """Supervise deadlines and reconsider the initial route on each tick."""
         now = time.monotonic()
 
-        # Applies to every other D WAIT, not only DENIED.
+        pending = self.pending_terminal_stop
+        if (
+            pending is not None
+            and pending.get("reason") == "MODE_C_RESOLUTION_TIMEOUT"
+        ):
+            self._evaluate_stop_barrier()
+            self._watch_hri_close(now)
+            self._watch_terminal_stop(now)
+            return
+
         if self._watch_mode_d_wait_180(now):
             return
 
-        # Explicit refusal retains its existing HRI recovery.
         if self._watch_refusal_transaction(now):
             return
 
+        if self._watch_mode_c_resolution_deadline(now):
+            return
+
+        self._consider_initial_path_resume()
         return self._on_timer()
+    

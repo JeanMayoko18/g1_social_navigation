@@ -142,9 +142,17 @@ Constraints:
 from .autonomous_resolution import AutonomousResolutionMixin
 from .assistance import ModeCAssistanceMixin
 from .recovery import ModeCRecoveryMixin
+from .detour_review import ModeCDetourReviewMixin
+from .path_recheck import (
+    ModeCPathRecheck,
+    ModeCPathResumeMixin
+)
 
 __all__ = [
     "AutonomousResolutionMixin",
     "ModeCAssistanceMixin",
     "ModeCRecoveryMixin",
+    "ModeCDetourReviewMixin",
+    "ModeCPathRecheck",
+    "ModeCPathResumeMixin",
 ]

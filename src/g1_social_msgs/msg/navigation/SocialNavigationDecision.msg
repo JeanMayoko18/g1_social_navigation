@@ -206,6 +206,10 @@ bool requires_explanation
 # Tracker session of the primary person associated with this event.
 string tracking_session_id
 
+# Identity generation of the observed primary person.
+# Zero means that the event carries no measured identity generation.
+uint64 identity_generation
+
 # Current observation covers every participant of this episode.
 # This is not navigation authorization.
 bool observation_complete
