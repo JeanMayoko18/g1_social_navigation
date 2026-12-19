@@ -1,7 +1,11 @@
 # ROS 2 Navigation and Social Navigation
 
 This workspace adds human-aware navigation to a mobile robot running ROS 2.
-It combines Nav2 localization and planning with person perception, social decision-making, spoken announcements and optional dialogue. The Unitree G1 EDU+ is the project's reference platform. The workspace also provides a `generic` platform configuration for integrating another mobile base.
+It combines Nav2 localization and planning with person perception, social
+decision-making, spoken announcements and optional dialogue. The Unitree G1
+EDU+ is the reference platform. To integrate another mobile robot, use the
+`generic` platform and [configure its RGB-D camera](#configure-rgb-d-perception)
+independently of its navigation and velocity interfaces.
 
 The system entry point is `social_navigation_bringup/system.launch.py`.
 Navigation, localization and mapping are provided by `social_nav2`.
@@ -23,16 +27,64 @@ Navigation, localization and mapping are provided by `social_nav2`.
 | | Generic mobile base | Unitree G1 EDU+ |
 |---|---|---|
 | Platform setting | `platform:=generic` | `platform:=g1` |
-| Hardware startup | Start your robot's base and sensor drivers | Use `scripts/launch_g1_hardware.sh` |
+| Robot model | Set `robot_model` to the model name, e.g. `tiago`, `go2` or `rover` | `robot_model:=g1` |
+| Camera defaults | TIAGo for unlisted models; Unitree for recognized Unitree models | Unitree |
+| Hardware startup | Start your robot's base and sensor drivers using its own bringup | Use `scripts/launch_g1_hardware.sh` |
 | Navigation inputs | Supply odometry, a laser scan and the corresponding transforms | The G1 hardware pipeline supplies `/odom`, `/scan` and the robot transforms |
-| Velocity interface | Connect the base controller to `/cmd_vel_mux` or remap that output to the controller's command topic | The G1 QoS adapter forwards `/cmd_vel_mux` to `/cmd_vel_rlsar` |
-| Command calibration | Use `enable_locomotion_calibration:=false` for pass-through | Enable calibration when using the corresponding G1 calibration profile |
+| Native velocity interface | `/cmd_vel` (`geometry_msgs/msg/Twist`) by default | `/cmd_vel_rlsar` (`geometry_msgs/msg/Twist`) |
+| Command calibration | Disabled; the calibration node runs in pass-through mode | Optional G1-specific calibration |
+| Additional velocity adapter | None by default; the robot's native bringup handles its controller interface | `cmd_vel_qos_adapter` forwards `/cmd_vel_mux` to `/cmd_vel_rlsar` |
 
-For either platform, the navigation command passes from `/cmd_vel` through
-`locomotion_calibration_node` to `/cmd_vel_nav_scaled`. `twist_mux` selects
-between navigation and teleoperation and publishes the selected command on
-`/cmd_vel_mux`. With calibration disabled, the calibration node forwards
-the `Twist` unchanged.
+### Velocity command routing
+
+Both platforms share the same navigation, calibration and command
+multiplexing pipeline. Only the internal navigation command topic and
+the final robot interface differ.
+
+| Stage | Generic mobile base | Unitree G1 EDU+ |
+|---|---|---|
+| Nav2 command output | `/cmd_vel_nav_raw` | `/cmd_vel` |
+| Calibration output | `/cmd_vel_nav_scaled` | `/cmd_vel_nav_scaled` |
+| Teleoperation input to the social multiplexer | `/cmd_vel_teleop` | `/cmd_vel_teleop` |
+| `social_twist_mux` output | `/cmd_vel` | `/cmd_vel_mux` |
+| Native robot command | `/cmd_vel` | `/cmd_vel_rlsar` |
+
+On ROS 2 Humble, the Nav2 controller feeds the velocity smoother through
+`/cmd_vel_nav`. For generic robots, the smoother output and the
+`behavior_server` velocity commands are remapped to
+`/cmd_vel_nav_raw`. This prevents a feedback loop between the processed
+navigation commands and the final `/cmd_vel` robot interface.
+
+```text
+Generic:
+Nav2 -> /cmd_vel_nav_raw -> calibration (pass-through)
+     -> /cmd_vel_nav_scaled -> social_twist_mux -> /cmd_vel
+
+G1:
+Nav2 -> /cmd_vel -> calibration (optional)
+     -> /cmd_vel_nav_scaled -> social_twist_mux -> /cmd_vel_mux
+     -> cmd_vel_qos_adapter -> /cmd_vel_rlsar
+```
+
+With calibration disabled, the calibration node forwards the `Twist`
+unchanged. The project multiplexer is named `social_twist_mux` to avoid
+a name collision with a robot's native `twist_mux`.
+
+The interface conventions are documented in
+[`src/social_nav2/params/common/interfaces.yaml`](src/social_nav2/params/common/interfaces.yaml).
+The runtime routing is selected in `robot_bringup.launch.py`, forwarded
+through `nav2_localization.launch.py`, and applied in
+`nav2_launch_helpers.py`. The ROS distribution-specific velocity remaps
+and Goal Gate action remaps are scoped to Nav2.
+
+Tiago's native multiplexer accepts `Twist` on `/cmd_vel` and publishes
+`TwistStamped` on `/mobile_base_controller/cmd_vel`. This conversion belongs
+to Tiago's own bringup; no additional converter is required in the common
+pipeline. The Humble routing has been verified in the Tiago simulation ROS
+graph. Full navigation and dialogue trials must be validated separately.
+For Go2 and other generic robots, `/cmd_vel` is the default integration
+contract, not a guarantee of compatibility with every hardware driver.
+Generic Foxy routing also requires runtime validation.
 
 ## Install dependencies and build
 
@@ -105,9 +157,129 @@ ros2 launch social_navigation_bringup system.launch.py \
 
 Set the base frame, footprint and motion limits for the physical robot.
 The launch exposes `nav2_params_file`, `amcl_params_file` and
-`slam_params_file` for platform configuration. Camera-based person
-perception also requires compatible RGB and aligned depth inputs. Spoken
-interaction requires the audio services used by the selected deployment.
+`slam_params_file` for platform configuration. Spoken interaction requires
+the audio services used by the selected deployment.
+
+### Configure RGB-D perception
+
+Profile **A** uses LiDAR only. Profiles **B, C and D** select camera inputs
+from `robot_model` using the [camera registry](src/social_nav2/params/common/interfaces.yaml).
+The camera profile does not select the base controller, footprint or motion limits.
+
+| Model | Default camera profile | Remote RGB transport | Depth |
+|---|---|---|---|
+| G1, Go2, H1, other registered Unitree models and names beginning with `unitree` | `unitree` | Compressed | Driver supplies depth aligned to RGB |
+| TIAGo, `generic` and other unlisted models | `tiago` | Raw | The perception host aligns depth to RGB using calibration and TF |
+
+For example, Go2 uses `PLATFORM=generic ROBOT_MODEL=go2` with Unitree camera
+defaults. For a new Unitree model, use a name such as `unitree_newmodel`
+or specify `profile: unitree` in the camera YAML.
+
+If the defaults match your camera, omit `CAMERA_CONFIG_FILE`. Otherwise,
+save only the settings that differ. For example, a robot whose driver
+already aligns depth to RGB could use this `~/rover_camera.yaml`:
+
+```yaml
+rgb_topic: /front/color/image_raw
+depth_topic: /front/aligned_depth/image_raw
+camera_info_topic: /front/color/camera_info
+camera_optical_frame: front_color_optical_frame
+register_depth: false
+transport: raw
+```
+
+For **unaligned depth**, set `register_depth: true`, point `camera_info_topic`
+to the depth calibration, and add `rgb_camera_info_topic` for the RGB
+calibration. The two optical frames must be connected by TF.
+
+Preview the resolved inputs without starting nodes:
+
+```bash
+PLATFORM=generic ROBOT_MODEL=rover PROFILE=C INTERACTION=dialogue \
+  CAMERA_CONFIG_FILE="$HOME/rover_camera.yaml" MAP="$HOME/maps/site.yaml" \
+  bash scripts/launch_social_navigation.sh --review pc
+```
+
+Check `[CAMERA INTERFACE REVIEW]` against the driver's topics and RGB frame,
+then replace `--review` with `--run`. With `ros2 launch`, pass
+`camera_config_file:="$HOME/rover_camera.yaml"`. See the
+[RGB-D deployment guide](docs/deployment.md#rgb-d-perception-on-another-robot)
+for supported depth formats and distributed setups.
+
+### Tiago simulation
+
+Start Tiago's simulator and native base and sensor bringup separately.
+Use the workspace navigation launch rather than starting a second Nav2
+stack. With the Tiago map available in the workspace, run:
+
+```bash
+cd "$HOME/g1_ws"
+source install/setup.bash
+
+MAP="$HOME/g1_ws/maps/apartamento_leon/apartamento_leon_gimp_con_mesa_tv.yaml"
+
+PLATFORM=generic ROBOT_MODEL=tiago MAP="$MAP" PROFILE=A INTERACTION=none \
+  bash scripts/launch_social_navigation.sh --run pc
+```
+
+For social navigation with dialogue, stop the profile A launch, start the
+audio services and use the same map. If the simulator publishes different
+camera topics from TIAGo's `/head_front_camera` defaults, supply
+`CAMERA_CONFIG_FILE` as shown above.
+
+```bash
+PLATFORM=generic ROBOT_MODEL=tiago MAP="$MAP" PROFILE=C INTERACTION=dialogue \
+  bash scripts/launch_social_navigation.sh --run pc
+```
+
+With `--run pc`, TIAGo announcements play on the **PC** through Piper and
+`aplay` by default. To use a verified robot speaker, set
+`NATIVE_TTS_ACTION=/tts_engine/tts` or another compatible `tts_msgs/action/TTS`
+endpoint. A robot can report success even when its speaker is silent; this
+does not trigger local fallback. Use `NATIVE_TTS_ACTION=disabled` to return
+to host audio. TIAGo's dialogue adapter uses `/social_navigation/dialogue_tts`
+to avoid sharing the robot's action name. The initial-pose announcement
+follows a new `/initialpose` message; the pre-goal greeting requires a
+confirmed social intrusion.
+
+On Humble, verify the internal and final velocity interfaces:
+
+```bash
+ros2 node info /velocity_smoother
+ros2 node info /behavior_server
+ros2 node info /locomotion_calibration_node
+ros2 node info /social_twist_mux
+ros2 topic info /cmd_vel -v
+```
+
+During a Tiago simulation navigation trial, monitor `/cmd_vel` and
+`/mobile_base_controller/cmd_vel` in separate terminals. The latter is
+Tiago's controller input, not the common output of Social Nav2.
+
+## Common RViz configuration
+
+The navigation launch uses the standard Nav2 RViz launcher with the
+project's shared configuration:
+
+[`src/social_nav2/rviz/nav2_view.rviz`](src/social_nav2/rviz/nav2_view.rviz)
+
+This configuration is based on the default Nav2 displays and uses the
+`XYOrbit` view controller for interactive 3D visualization. It is shared
+by G1 and generic platforms, independent of calibration or QoS adaptation.
+
+The RViz file is installed by `social_nav2/setup.py` and passed to the
+Nav2 RViz launcher through its `rviz_config` argument. Enable RViz with
+`start_rviz:=true` when using the ROS launch interface, or the corresponding
+option in the experiment script.
+
+Use the **Views** panel in RViz to select the camera controller and save
+the configuration after changing it. After adding or renaming RViz
+configuration files, rebuild the package:
+
+```bash
+colcon build --symlink-install --packages-select social_nav2
+source install/setup.bash
+```
 
 ## Quick start with the reference G1
 
@@ -198,12 +370,12 @@ The overview shows the target architecture. Navigation configurations describe h
 g1_ws/
 ├── src/                                        # Selected ROS 2 packages
 │   ├── social_navigation_bringup/              # System launch and configuration
-│   ├── social_nav2/                            # Navigation, localization and mapping
+│   ├── social_nav2/                            # Navigation, localization, mapping and shared RViz configuration
 │   ├── cmd_vel_qos_adapter/                    # Velocity command calibration and QoS adaptation
 │   ├── g1_social_common/                       # Shared social navigation resources
 │   ├── g1_social_msgs/                         # ROS 2 interfaces for the social stack
 │   ├── g1_social_perception/                   # Person tracking, depth fusion and social zones
-│   ├── g1_social_costmap/                      # Social costmap plugins
+│   ├── social_costmap/                         # Social costmap plugins
 │   ├── g1_dwb_critics/                         # Project DWB controller critics
 │   ├── g1_robot_collaboration/                 # Navigation and interaction coordination
 │   ├── g1_hri/                                 # Human–robot interaction
@@ -236,6 +408,7 @@ g1_ws/
 | Launch locomotion from the robot or PC | [Unitree LOCO or custom policy](docs/locomotion.md) |
 | Start hardware and select sensors and odometry | [Integrated or separate hardware bring-up](docs/hardware.md) |
 | Choose where to launch components | [Robot, PC and hybrid deployment](docs/deployment.md) |
+| Connect a new RGB-D camera | [Camera profiles and YAML overrides](#configure-rgb-d-perception) |
 | Build a map with SLAM Toolbox or navigate on a saved map | [Mapping and autonomous navigation](docs/navigation.md) |
 | Calibrate locomotion commands and odometry | [g1_navigation_calibration](https://github.com/JeanMayoko18/g1_navigation_calibration) |
 | Run an encounter with a person and inspect the robot’s response | [Social navigation](docs/social-navigation.md) |
@@ -244,7 +417,7 @@ g1_ws/
 
 ## Choose a launch configuration
 
-Start with the [launch matrix and commands](docs/camera-deployment.md) to choose mapping, LiDAR-only navigation or social navigation, then select the PC, robot or hybrid deployment. For camera-enabled profiles, specify where the RealSense driver runs.
+Start with the [launch matrix and commands](docs/camera-deployment.md) to choose mapping, LiDAR-only navigation or social navigation, then select the PC, robot or hybrid deployment. For camera-enabled profiles, set `camera_host` to the host running the camera driver (`robot` by default, or `pc`).
 
 ## Acknowledgements
 
