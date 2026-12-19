@@ -9,6 +9,7 @@
 
   <depend>rclpy</depend>
   <depend>hri_msgs</depend>
+  <exec_depend>audio_common_msgs</exec_depend>
   <depend>std_msgs</depend>
 
   <test_depend>ament_copyright</test_depend>

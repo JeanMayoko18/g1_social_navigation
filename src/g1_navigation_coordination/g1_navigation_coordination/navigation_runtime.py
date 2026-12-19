@@ -6,8 +6,8 @@ publishes each returned navigation transition.
 
 import math
 import time
-from typing import Optional
 from dataclasses import replace
+from typing import Optional, Tuple
 from .navigation import LidarTarget, ObstacleClass, VerificationAttempt
 from .om_supervisor import (
     NavigationTransition, 
@@ -87,6 +87,38 @@ class NavigationRuntime:
         return self._supervisor.on_dialogue_requested(
             request,
             dialogue_permitted=dialogue_permitted,
+        )
+
+    # --------------------------------------------------
+    # OMS-08 — FORWARD DIALOGUE COMPLETION
+    # --------------------------------------------------
+
+    def on_dialogue_finished(
+        self,
+        encounter_id: str,
+        outcome: str,
+        *,
+        dialogue_still_required: bool,
+        resolution_mode: str,
+    ) -> Tuple[bool, Optional[SocialModeTransition]]:
+        """Forward terminal negotiation acceptance to the ROS adapter."""
+
+        return self._supervisor.on_dialogue_finished(
+            encounter_id,
+            outcome,
+            dialogue_still_required=dialogue_still_required,
+            resolution_mode=resolution_mode,
+        )
+
+    
+    def on_directional_recovery(
+        self,
+        encounter_id: str,
+    ) -> Optional[SocialModeTransition]:
+        """Forward recovery to the sole operational mode authority."""
+
+        return self._supervisor.on_directional_recovery(
+            encounter_id
         )
 
     def on_mode_c_observation_insufficient(

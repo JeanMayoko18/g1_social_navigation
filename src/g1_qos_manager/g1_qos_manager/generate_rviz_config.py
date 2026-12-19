@@ -352,6 +352,7 @@ def get_required_topics(
         dict.fromkeys(
             spec["topic"]
             for spec in topic_specs.values()
+            if not spec["topic"].startswith("/visualization/raw_images_disabled/")
         )
     )
 

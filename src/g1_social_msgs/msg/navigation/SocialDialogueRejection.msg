@@ -1,0 +1,5 @@
+string request_id
+string supervisor_session_id
+uint64 mode_revision
+string encounter_id
+string reason

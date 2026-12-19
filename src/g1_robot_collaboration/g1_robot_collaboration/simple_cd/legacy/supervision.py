@@ -4,7 +4,7 @@
 import copy
 import time
 
-from g1_social_common.collaboration_states import (
+from g1_social_common import (
     STATE_NAVIGATING,
     STATE_STOPPING_FOR_SOCIAL_CONFLICT,
 )

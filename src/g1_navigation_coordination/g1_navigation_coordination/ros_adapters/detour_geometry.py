@@ -1,5 +1,7 @@
 """Evaluate a Nav2 candidate against the measured obstacles of one scan."""
 
+from g1_social_common.route_observation import avoids_hits as _avoids_hits
+
 from math import hypot, isfinite
 
 from g1_social_msgs.msg import CandidateTrajectory
@@ -9,33 +11,6 @@ from tf2_ros import TransformException
 from ..navigation import has_measured_path_obstacle
 
 
-def _avoids_hits(points, hits, radius):
-    """Check that the measured hits lie outside every candidate segment."""
-    if len(points) < 2 or not hits:
-        return False
-
-    travelled = False
-    for (ax, ay), (bx, by) in zip(points, points[1:]):
-        dx, dy = bx - ax, by - ay
-        length = hypot(dx, dy)
-        if length == 0.0:
-            continue
-
-        travelled = True
-        ux, uy = dx / length, dy / length
-        xmin, xmax = min(ax, bx) - radius, max(ax, bx) + radius
-        ymin, ymax = min(ay, by) - radius, max(ay, by) + radius
-
-        for x, y in hits:
-            if not (xmin <= x <= xmax and ymin <= y <= ymax):
-                continue
-
-            along = (x - ax) * ux + (y - ay) * uy
-            along = max(0.0, min(length, along))
-            if hypot(x - ax - along * ux, y - ay - along * uy) <= radius:
-                return False
-
-    return travelled
 
 
 def _path_in_odom(path, tf_buffer, scan_stamp):

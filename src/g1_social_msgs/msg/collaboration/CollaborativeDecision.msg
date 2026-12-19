@@ -110,3 +110,6 @@ bool navigation_authorized
 #
 # REPLAN is a planning request, not movement authorization.
 bool requires_replan
+
+# Exact confirmed refusal WAIT for a post-refusal detour START.
+string refusal_hold_id

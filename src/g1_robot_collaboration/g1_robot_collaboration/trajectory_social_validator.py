@@ -65,7 +65,7 @@ from g1_social_msgs.msg import (
     TrajectorySocialValidation,
 )
 
-from g1_social_common.trajectory_validation import (
+from g1_social_common import (
     TRAJECTORY_VALIDATION_UNKNOWN,
     TRAJECTORY_VALIDATION_VALID,
     TRAJECTORY_VALIDATION_CONFLICT,
@@ -359,6 +359,14 @@ class TrajectorySocialValidator(Node):
                 self._social_zones_callback,
                 social_zones_qos,
             )
+        )
+        self._geometry_sequence = 0
+        self._memory_zones = {}
+        self._memory_subscription = self.create_subscription(
+            String,
+            "/social_perception/social_geometry_status",
+            self._receive_memory_geometry,
+            social_zones_qos,
         )
         self.individual_situation_subscription = (
             self.create_subscription(
@@ -810,6 +818,102 @@ class TrajectorySocialValidator(Node):
 
         return ""
 
+    def _receive_memory_geometry(self, msg):
+        """Read ordered historical projections published by social perception."""
+        try:
+            data = json.loads(msg.data)
+            if (
+                data["version"] != 2
+                or data["producer"] != "social_navigation_decision"
+                or data["authoritative_for_navigation"] is not False
+            ):
+                return
+
+            now_ns = self.get_clock().now().nanoseconds
+            sequence = data["evaluation_stamp_ns"]
+            if type(sequence) is not int or not self._geometry_sequence < sequence <= now_ns:
+                return
+
+            zones = {}
+            for row in data["persons"]:
+                if (
+                    row["status"] != "MEMORY"
+                    or row["observed_now"] is not False
+                    or row["map_projection_available"] is not True
+                    or row["historical_quality"]["memory_within_age_horizon"] is not True
+                ):
+                    continue
+
+                identity = (
+                    row["tracking_session_id"],
+                    row["person_id"],
+                    row["identity_generation"],
+                )
+                geometry = row["geometry"]
+                x, y, z = geometry["position"]
+                heading = geometry["heading"]
+                longitudinal = geometry["radius_longitudinal"]
+                lateral = geometry["radius_lateral"]
+                stamp_ns = geometry["source_stamp_ns"]
+
+                if (
+                    not all(isinstance(v, str) and v.strip() for v in identity[:2])
+                    or type(identity[2]) is not int
+                    or identity[2] < 0
+                    or identity in zones
+                    or not data["map_frame"]
+                    or geometry["frame_id"] != data["map_frame"]
+                    or type(stamp_ns) is not int
+                    or not 0 < stamp_ns <= sequence
+                    or not all(math.isfinite(v) for v in
+                               (x, y, z, heading, longitudinal, lateral))
+                    or min(longitudinal, lateral) <= 0
+                ):
+                    return
+
+                zone = SocialZone()
+                zone.person_id = identity[1]
+                zone.center.x, zone.center.y, zone.center.z = map(float, (x, y, z))
+                zone.heading = float(heading)
+                zone.radius_longitudinal = float(longitudinal)
+                zone.radius_lateral = float(lateral)
+                zones[identity] = (geometry["frame_id"], zone)
+
+        except (ValueError, KeyError, TypeError, OverflowError):
+            return
+
+        self._memory_zones = zones
+        self._geometry_sequence = sequence
+
+    def _remembered_conflict(self, path):
+        """Check the path against unresolved participants with remembered geometry."""
+        now_ns = self.get_clock().now().nanoseconds
+        max_age_ns = self.social_observation_timeout_sec * 1e9
+        if not 0 <= now_ns - self._geometry_sequence <= max_age_ns:
+            return None
+
+        for identity, unresolved, observed, _, retired in self.individual_records:
+            if observed or retired or not unresolved:
+                continue
+
+            remembered = self._memory_zones.get(identity)
+            if remembered is None:
+                continue
+
+            frame, zone = remembered
+            aligned = path
+            if path.header.frame_id != frame:
+                aligned = self._transform_path_to_frame(
+                    path=path,
+                    target_frame=frame,
+                    source_stamp=path.header.stamp,
+                )
+
+            if aligned is not None and self._find_path_conflict(aligned, [zone]) is not None:
+                return zone.person_id
+
+        return None
+
     def _candidate_trajectory_callback(self, msg):
         """
         Valider une trajectoire exacte contre les zones courantes.
@@ -846,6 +950,15 @@ class TrajectorySocialValidator(Node):
             publish(
                 TRAJECTORY_VALIDATION_UNKNOWN,
                 "INVALID_PATH",
+            )
+            return
+
+        remembered = self._remembered_conflict(path)
+        if remembered is not None:
+            publish(
+                TRAJECTORY_VALIDATION_CONFLICT,
+                "PATH_INTERSECTS_REMEMBERED_ZONE",
+                remembered,
             )
             return
 
@@ -1009,7 +1122,8 @@ class TrajectorySocialValidator(Node):
         self,
         *,
         path,
-        target_frame: str
+        target_frame: str,
+        source_stamp=None,
     ):
         """
         Transform one candidate path into target_frame
@@ -1042,13 +1156,14 @@ class TrajectorySocialValidator(Node):
         if source_frame == target_frame:
             return copy.deepcopy(path)
 
-        if self.latest_social_zones is None:
+        if source_stamp is None and self.latest_social_zones is None:
             return None
 
         self.tf_transforms_requested += 1
 
         social_stamp = (
-            self.latest_social_zones.header.stamp
+            source_stamp if source_stamp is not None
+            else self.latest_social_zones.header.stamp
         )
 
         try:

@@ -1,6 +1,6 @@
 import importlib.util
 import os
-
+import yaml
 from launch import LaunchDescription
 
 from launch.actions import (
@@ -17,46 +17,78 @@ from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch_ros.actions import Node
+from launch.actions import GroupAction
+from launch_ros.actions import SetRemap
 from ament_index_python.packages import get_package_share_directory
 
+
+# =============================================================================
+# SHARED NAV2 LAUNCH HELPERS
+# =============================================================================
 
 _HELPER_PATH = os.path.join(
     os.path.dirname(os.path.realpath(__file__)),
     "nav2_launch_helpers.py",
 )
+
 _HELPER_SPEC = importlib.util.spec_from_file_location(
-    "g1_nav2_launch_helpers",
+    "nav2_launch_helpers",
     _HELPER_PATH,
 )
+
 if _HELPER_SPEC is None or _HELPER_SPEC.loader is None:
-    raise RuntimeError(f"Unable to load Nav2 launch helpers: {_HELPER_PATH}")
-
-_NAV2_HELPERS = importlib.util.module_from_spec(_HELPER_SPEC)
-_HELPER_SPEC.loader.exec_module(_NAV2_HELPERS)
-_yaml_has_twist_mux_config = _NAV2_HELPERS.yaml_has_twist_mux_config
-_validate_navigation_mode = _NAV2_HELPERS.validate_navigation_mode
-
-def _resolve_calibration_flag(context):
-    raw_value = LaunchConfiguration(
-        "enable_locomotion_calibration"
-    ).perform(context).strip().lower()
-
-    if raw_value not in {"true", "false"}:
-        raise RuntimeError(
-            "enable_locomotion_calibration must be true or false, "
-            f"received {raw_value!r}."
-        )
-
-    #_value = "false" if raw_value == "true" else "true"
-    _value = raw_value 
-
-    print(
-        "[G1 CALIBRATION] "
-        f"enable_locomotion_calibration={raw_value} "
-        f"-> enable_calibration={_value}"
+    raise RuntimeError(
+        f"Unable to load Nav2 launch helpers: {_HELPER_PATH}"
     )
 
-    return _value
+_NAV2_HELPERS = importlib.util.module_from_spec(
+    _HELPER_SPEC
+)
+
+_HELPER_SPEC.loader.exec_module(
+    _NAV2_HELPERS
+)
+
+_yaml_has_twist_mux_config = (
+    _NAV2_HELPERS.yaml_has_twist_mux_config
+)
+
+_validate_navigation_mode = (
+    _NAV2_HELPERS.validate_navigation_mode
+)
+
+def _resolve_calibration_flag(context):
+    """
+    Resolve command compensation independently of odometry
+    correction and localization configuration.
+    """
+
+    requested = (
+        LaunchConfiguration("enable_locomotion_calibration")
+        .perform(context)
+        .strip()
+        .lower()
+    )
+
+    if requested not in {"true", "false"}:
+        raise RuntimeError(
+            "enable_locomotion_calibration must be true or false, "
+            f"received {requested!r}."
+        )
+
+    #_value = "false" if requested == "true" else "true"
+
+    platform = (
+        LaunchConfiguration("platform")
+        .perform(context)
+        .strip()
+        .lower()
+    )
+
+    if platform != "g1":
+        return "false"
+
+    return requested
 
 def resolve_navigation_goal_gate(context):
     """
@@ -112,6 +144,7 @@ def generate_launch_description():
             "auto reads the ROS_DISTRO environment variable."
         ),
     )
+    
     map_yaml = LaunchConfiguration("map")
     navigation_speed = LaunchConfiguration("navigation_speed")
 
@@ -119,6 +152,20 @@ def generate_launch_description():
         LaunchConfiguration(
             "resolved_navigation_goal_gate"
         )
+    )
+
+    # -------------------------
+    # Platform and command routing
+    # -------------------------
+
+    platform = LaunchConfiguration("platform")
+
+    navigation_command_topic = LaunchConfiguration(
+        "navigation_command_topic"
+    )
+
+    mux_output_topic = LaunchConfiguration(
+        "mux_output_topic"
     )
 
     # -------------------------
@@ -180,22 +227,39 @@ def generate_launch_description():
     # -------------------------
     # Paths
     # -------------------------
-    g1_nav2_share = get_package_share_directory("social_nav2")
-
+    
     #humanoid_nav_bridge_share = get_package_share_directory("humanoid_nav_bridge")
     #g1_visual_odometry_share = get_package_share_directory("g1_visual_odometry")
 
-    pc2scan_params_path_nav2 = os.path.join(g1_nav2_share, "params", "pc2scan.yaml")
-    twist_mux_params_path = os.path.join(g1_nav2_share, "params", "twist_mux.yaml")
+    pc2scan_params_path_nav2 = os.path.join(nav2_share, "params", "unused", "pc2scan.yaml")
     pc2scan_params_path_default = pc2scan_params_path_nav2
 
+    # =============================================================================
+    # SHARED NAVIGATION PATHS
+    # =============================================================================
+
+    nav2_share = get_package_share_directory(
+        "social_nav2"
+    )
+
+    common_params_dir = os.path.join(
+        nav2_share,
+        "params",
+        "common",
+    )
+
+    twist_mux_params_path = os.path.join(
+        common_params_dir,
+        "twist_mux.yaml",
+    )
+
     nav2_localization_launch = os.path.join(
-        g1_nav2_share,
+        nav2_share,
         "launch",
         "nav2_localization.launch.py",
     )
     slam_launch = os.path.join(
-        g1_nav2_share,
+        nav2_share,
         "launch",
         "slam.launch.py",
     )
@@ -298,8 +362,15 @@ def generate_launch_description():
             ),
             "interaction": LaunchConfiguration("interaction"),
             "platform": LaunchConfiguration("platform"),
+            "original_scan_topic": LaunchConfiguration("original_scan_topic"),
+            "scan_topic": LaunchConfiguration("scan_topic"),
+            "odom_topic": LaunchConfiguration("odom_topic"),
+            "robot_model": LaunchConfiguration("robot_model"),
             "nav2_params_file": LaunchConfiguration("nav2_params_file"),
             "amcl_params_file": LaunchConfiguration("amcl_params_file"),
+            "navigation_command_topic": LaunchConfiguration(
+                "navigation_command_topic"
+            ),
             "navigation_speed": (
                 navigation_speed
             ),
@@ -347,314 +418,6 @@ def generate_launch_description():
         condition=slam_mode_condition,
     )
 
-    locomotion_calibration_ = Node(
-        package="cmd_vel_qos_adapter",
-        executable="locomotion_calibration_node",
-        name="locomotion_calibration_node",
-        output="screen",
-        parameters=[{
-            "input_topic": "/cmd_vel",
-            "output_topic": "/cmd_vel_nav_scaled",
-
-            # Global activation
-            #"enable_calibration": True,
-            "enable_calibration": False,
-
-            # ================================================================
-            # LATENCY DIAGNOSTICS
-            # ================================================================
-
-            # Measure the processing overhead introduced by the locomotion
-            # calibration node.
-            "enable_latency_diagnostics": True,
-
-            "computation_latency_topic":
-                "/locomotion_calibration/computation_latency_ms",
-
-            "callback_latency_topic":
-                "/locomotion_calibration/callback_latency_ms",
-
-            # ================================================================
-            # STRAIGHT-MOTION CALIBRATION
-            # ================================================================
-            #
-            # Derived from:
-            #   straight_compensation_campaign_2
-            #
-            # Candidate to be validated in:
-            #   straight_compensation_campaign_3
-            # ================================================================
-
-            "enable_forward_heading_compensation": True,
-            #"forward_heading_compensation_wz": 0.0122,
-            #"forward_heading_compensation_wz": 0.0093,
-            "forward_heading_compensation_wz":
-                0.009887956027345258,
-            "forward_heading_compensation_min_vx": 0.08,
-
-            "enable_forward_lateral_compensation": True,
-            #"forward_lateral_compensation_vy": 0.0120,
-            #"forward_lateral_compensation_vy": 0.0132,
-            #"forward_lateral_compensation_vy": 0.01107385364079094,
-            "forward_lateral_compensation_vy":
-                0.003491403315154268,
-            "forward_lateral_compensation_min_vx": 0.08,
-
-            # ================================================================
-            # ROTATION TRANSLATION COMPENSATION
-            # ================================================================
-            #
-            # Derived from:
-            #   rotation_translation_compensation_campaign_3
-            #
-            # Candidate to be validated in:
-            #   rotation_translation_campaign_4
-            # ================================================================
-
-            "enable_rotation_translation_compensation": True,
-
-            #"clockwise_rotation_vx_compensation": 0.02523,
-            #"counterclockwise_rotation_vx_compensation": -0.01150,
-
-            # Right / clockwise
-            #"clockwise_rotation_vx_compensation": 0.0417270436913812,
-            #"clockwise_rotation_vy_compensation": 0.014577868185518315,
-            "clockwise_rotation_vx_compensation":
-                0.03738548769622477,
-            "clockwise_rotation_vy_compensation":
-                0.025340145547797777,
-
-            # Left / counterclockwise
-            #"counterclockwise_rotation_vx_compensation": -0.02147190472881444,
-            #"counterclockwise_rotation_vy_compensation": 0.010033438238241923,
-
-            "counterclockwise_rotation_vx_compensation":
-                -0.016206228428362657,
-            "counterclockwise_rotation_vy_compensation":
-                0.013911252254673667,
-
-            "rotation_translation_max_linear_command": 1e-6,
-            "rotation_translation_min_wz": 1e-6,
-
-            # ================================================================
-            # ROTATION SCALING
-            # ================================================================
-            #
-            # Not active. Existing estimates are retained for traceability.
-            # ================================================================
-
-            "enable_rotation_scaling": False,
-            "clockwise_rotation_scale": 1.066228,
-            "counterclockwise_rotation_scale": 0.964944,
-
-            # ================================================================
-            # CALIBRATION REFERENCE COMMANDS
-            # ================================================================
-            #
-            # Experimental reference commands used during calibration:
-            #
-            #   Straight motion:
-            #       vx_ref = +0.12 m/s
-            #
-            #   Pure rotation:
-            #       CW  : wz_ref = -0.20 rad/s
-            #       CCW : wz_ref = +0.20 rad/s
-            #
-            # Additive locomotion compensations are interpreted as correction
-            # values identified at these reference commands.
-            #
-            # Runtime corrections are scaled proportionally to the actual
-            # incoming command magnitude.
-            #
-            # Extrapolation is disabled because no multi-speed calibration
-            # evidence is currently available above the reference values.
-            # ================================================================
-
-            "forward_compensation_reference_vx": 0.12,
-            "rotation_translation_reference_wz": 0.20,
-
-            "allow_compensation_extrapolation": False,
-            
-            # ================================================================
-            # TRANSLATION SCALING
-            # ================================================================
-            #
-            # Physical measurements do not currently justify a locomotion-side
-            # translation scale. Odometry scaling remains a separate DOG
-            # calibration problem.
-            # ================================================================
-
-            "enable_translation_scaling": False,
-            "translation_scale": 1.0,
-        }],
-    )
-
-    def launch_locomotion_calibration(context):
-        platform = LaunchConfiguration("platform").perform(context)
-        enable_calibration = (
-            _resolve_calibration_flag(context)
-                if platform == "g1"
-                else "false"
-            )
-
-        return [
-            IncludeLaunchDescription(
-                PythonLaunchDescriptionSource(
-                    os.path.join(
-                        g1_nav2_share,
-                        "launch",
-                        "locomotion_calibration.launch.py",
-                    )
-                ),
-                launch_arguments={
-                    "use_sim_time": use_sim_time,
-
-                    "enable_calibration": enable_calibration,
-
-                    "forward_lateral_compensation_profile": (
-                        forward_lateral_compensation_profile
-                    ),
-
-                    "forward_heading_compensation_profile": (
-                        forward_heading_compensation_profile
-                    ),
-
-                    "input_topic": "/cmd_vel",
-                    "output_topic": "/cmd_vel_nav_scaled",
-                }.items(),
-            )
-        ]
-
-    # -------------------------------------------------------------------------
-    # Locomotion calibration
-    # -------------------------------------------------------------------------
-    #
-    # The main launch only selects:
-    #
-    #   - whether calibration is globally active;
-    #   - which lateral compensation profile is loaded.
-    #
-    # G1 parameters and model coefficients are resolved by:
-    #
-    #   social_nav2/launch/locomotion_calibration.launch.py
-    #
-    # Mathematical evaluation remains implemented by:
-    #
-    #   cmd_vel_qos_adapter/compensation_models.py
-    # -------------------------------------------------------------------------
-
-    loccalibration = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            os.path.join(
-                g1_nav2_share,
-                "launch",
-                "locomotion_calibration.launch.py",
-            )
-        ),
-        launch_arguments={
-            "use_sim_time": use_sim_time,
-
-            "enable_calibration": (
-                enable_locomotion_calibration
-           ),
-
-            "forward_lateral_compensation_profile": (
-                forward_lateral_compensation_profile
-            ),
-
-            "forward_heading_compensation_profile": (
-                forward_heading_compensation_profile
-            ),
-
-            "input_topic": "/cmd_vel",
-            "output_topic": "/cmd_vel_nav_scaled",
-        }.items(),
-    )
-
-    locomotion_calibration = OpaqueFunction(
-        function=launch_locomotion_calibration,
-    )
-
-    cmd_vel_nav_scalers = Node(
-        package="cmd_vel_qos_adapter",
-        executable="cmd_vel_rl_scaler",
-        name="cmd_vel_nav_scaler",
-        output="screen",
-        parameters=[{
-            "input_topic": "/cmd_vel",
-            "output_topic": "/cmd_vel_nav_scaled",
-
-            # --------------------------------------------------
-            # Linear scaling
-            # --------------------------------------------------
-            # Stop tiny commands completely
-            "linear_stop_deadzone": 0.03,
-
-            # Preserve small commands near the goal
-            "linear_approach_threshold": 0.10,
-            "linear_approach_gain": 0.8,
-
-            # Minimum réellement efficace du G1
-            "linear_min_effective": 0.12,
-
-            # Dès que Nav2 dépasse ce niveau,
-            # on peut commencer à conserver/amplifier sa variation
-            "linear_full_threshold": 0.16,
-
-            # Autoriser un peu de marge au-dessus du seuil minimum
-            "max_linear": 0.16,
-
-            # Boost only normal motion commands
-            "linear_base_boost": 0.08,
-            "linear_gain": 0.4,
-
-            "max_angular": 0.08,
-            "angular_min_effective": 0.05,
-            "angular_full_threshold": 0.25,
-
-            # --------------------------------------------------
-            # Angular scaling
-            # --------------------------------------------------
-            # Ignore tiny heading corrections
-            "angular_deadzone": 0.05,
-
-            # Soft turning near goal orientation
-            "angular_approach_threshold": 0.15,
-            "angular_approach_gain": 1.0,
-
-            # Stronger turning when really needed
-            "angular_gain": 0.3,
-
-            #"enable_adaptive_linear_scale": True,
-            "enable_adaptive_linear_scale": False,
-            "linear_cmd_scale": 1.0,
-            "linear_cmd_scale_min": 0.50,
-            "linear_cmd_scale_max": 1.00,
-            "linear_adapt_lr": 0.02,
-            "adapt_min_cmd_vx": 0.12,
-            "adapt_min_odom_vx": 0.03, 
-
-            
-            "g1_turn_enter_wz": 0.10,
-            "g1_turn_exit_wz": 0.04,
-            "g1_forward_max_vx": 0.12,
-
-            "g1_policy": "motion_compatibility",
-            #"g1_policy": "exclusive",
-            #"g1_policy": "state_machine",
-
-            #"g1_use_path_heading_error": False,
-            "g1_use_path_heading_error": True,
-            "g1_align_source": "path_error",
-            #"g1_align_source": "raw_wz",
-            "g1_align_kp": 0.6,
-            "g1_align_max_wz": 0.12,
-            "g1_align_enter_heading_deg": 14.0,
-            "g1_align_exit_heading_deg": 7.0,
-            "g1_forward_soft_wz": 0.04,
-        }],
-    )
-
     scan_timing_monitor_wifi = Node(
         package="humanoid_nav_bridge",
         executable="scan_timing_monitor",
@@ -694,68 +457,312 @@ def generate_launch_description():
         }],
     )
 
-    # -------------------------
-    # twist_mux
-    # -------------------------
-    '''
-    default_twist_mux_params = {
-        "topics": {
-            "nav": {"topic": "/cmd_vel", "timeout": 0.3, "priority": 50},
-            "teleop": {"topic": "/cmd_vel_teleop", "timeout": 0.3, "priority": 100},
-        },
-        "output_topic": "/cmd_vel_mux",
-    }
+    # =====================================================================
+    # Command selection
+    # =====================================================================
+    #
+    # G1:
+    #   Nav2     -> /cmd_vel
+    #   Teleop   -> /cmd_vel_teleop
+    #   UMBmark  -> /cmd_vel_umbmark
+    #
+    #   twist_mux -> /cmd_vel_mux
+    #
+    # Generic platforms:
+    #   Nav2     -> /cmd_vel_nav_raw
+    #   Teleop   -> /cmd_vel_teleop
+    #
+    #   twist_mux -> /cmd_vel
+    #
+    # Command compensation is performed downstream of twist_mux.
+    # =====================================================================
 
-    '''
+    def launch_twist_mux(context):
 
-    default_twist_mux_params = {
-        "topics": {
-            "nav": {"topic": "/cmd_vel_nav_scaled", "timeout": 0.3, "priority": 50},
-            "umbmark": {"topic": "/cmd_vel_umbmark", "timeout": 0.3, "priority": 90},
-            "teleop": {"topic": "/cmd_vel_teleop", "timeout": 0.3, "priority": 100},
-        },
-        "output_topic": "/cmd_vel_mux",
-    }
+        robot_platform = (
+            platform.perform(context)
+            .strip()
+            .lower()
+        )
 
-    use_yaml = _yaml_has_twist_mux_config(twist_mux_params_path)
+        nav_topic = (
+            navigation_command_topic
+            .perform(context)
+            .strip()
+        )
 
-    twist_mux_node = Node(
-        package="twist_mux",
-        executable="twist_mux",
-        name="twist_mux",
-        output="screen",
-        parameters=[
-            twist_mux_params_path
-        ] if use_yaml else [
-            default_twist_mux_params
-        ],
-        remappings=[
-            ("/cmd_vel_out", LaunchConfiguration("mux_output_topic")),
-        ],
+        output_topic = (
+            mux_output_topic
+            .perform(context)
+            .strip()
+        )
+
+        if not nav_topic or not output_topic:
+            raise RuntimeError(
+                "Navigation and mux output topics must not be empty."
+            )
+
+        if _yaml_has_twist_mux_config(twist_mux_params_path):
+
+            with open(
+                twist_mux_params_path,
+                "r",
+                encoding="utf-8",
+            ) as stream:
+                config = yaml.safe_load(stream)
+
+            root = config.get("twist_mux") or config.get("/**")
+
+            mux_params = root["ros__parameters"]
+
+        else:
+
+            mux_params = {
+                "topics": {
+                    "nav": {
+                        "topic": nav_topic,
+                        "timeout": 0.3,
+                        "priority": 50,
+                    },
+                    "teleop": {
+                        "topic": "/cmd_vel_teleop",
+                        "timeout": 0.3,
+                        "priority": 100,
+                    },
+                }
+            }
+
+        # Preserve the configured priorities, timeouts and locks.
+        topics = mux_params["topics"]
+
+        # Always connect Nav2 directly to the multiplexer.
+        topics["nav"]["topic"] = nav_topic
+
+        # UMBmark is specific to the current G1 calibration setup.
+        if robot_platform == "g1":
+
+            topics.setdefault(
+                "umbmark",
+                {
+                    "topic": "/cmd_vel_umbmark",
+                    "timeout": 0.3,
+                    "priority": 90,
+                },
+            )
+
+        else:
+            topics.pop("umbmark", None)
+
+        # twist_mux publishes on cmd_vel_out.
+        # The output is controlled through ROS remapping.
+        mux_params.pop("output_topic", None)
+
+        # Prevent command feedback loops.
+        input_topics = [
+            entry["topic"].lstrip("/")
+            for entry in topics.values()
+        ]
+
+        reserved_topics = [output_topic.lstrip("/")]
+
+        if robot_platform == "g1":
+            reserved_topics.extend([
+                "cmd_vel_nav_scaled",
+                "cmd_vel_rlsar",
+            ])
+
+        all_topics = input_topics + reserved_topics
+
+        if len(set(all_topics)) != len(all_topics):
+            raise RuntimeError(
+                f"Command topic collision detected: {all_topics}"
+            )
+
+        return [
+            LogInfo(
+                msg=(
+                    f"[COMMAND MUX] "
+                    f"platform={robot_platform} | "
+                    f"nav={nav_topic} | "
+                    f"output={output_topic}"
+                )
+            ),
+
+            Node(
+                package="twist_mux",
+                executable="twist_mux",
+                name="social_twist_mux",
+                output="screen",
+
+                parameters=[
+                    mux_params,
+                    {
+                        "use_sim_time": use_sim_time,
+                    },
+                ],
+
+                remappings=[
+                    ("cmd_vel_out", output_topic),
+                ],
+            ),
+        ]
+
+    twist_mux_node = OpaqueFunction(
+        function=launch_twist_mux,
+    )
+    
+    # =====================================================================
+    # Command compensation
+    # =====================================================================
+    #
+    # The selected velocity command is processed after arbitration.
+    #
+    # G1:
+    #   /cmd_vel_mux -> calibration -> /cmd_vel_nav_scaled
+    #
+    #   enable_calibration = true:
+    #       Apply the selected compensation profiles.
+    #
+    #   enable_calibration = false:
+    #       Forward the original Twist without modification.
+    #
+    # Generic platforms:
+    #   The G1-specific calibration stage is not launched.
+    # =====================================================================
+
+    def launch_locomotion_calibration(context):
+
+        robot_platform = (
+            platform.perform(context)
+            .strip()
+            .lower()
+        )
+
+        if robot_platform != "g1":
+            return []
+
+        enable_calibration = _resolve_calibration_flag(
+            context
+        )
+
+        return [
+
+            LogInfo(
+                msg=[
+                    "[COMMAND COMPENSATION] ",
+                    "enabled=", enable_calibration,
+                    " | input=", mux_output_topic,
+                    " | output=/cmd_vel_nav_scaled",
+                ]
+            ),
+
+            GroupAction(
+                scoped=True,
+                actions=[
+
+                    IncludeLaunchDescription(
+
+                        PythonLaunchDescriptionSource(
+                            os.path.join(
+                                nav2_share,
+                                "launch",
+                                "locomotion_calibration.launch.py",
+                            )
+                        ),
+
+                        launch_arguments={
+
+                            "use_sim_time": use_sim_time,
+
+                            "enable_calibration": (
+                                enable_calibration
+                            ),
+
+                            "forward_lateral_compensation_profile": (
+                                forward_lateral_compensation_profile
+                            ),
+
+                            "forward_heading_compensation_profile": (
+                                forward_heading_compensation_profile
+                            ),
+
+                            "input_topic": mux_output_topic,
+
+                            "output_topic": "/cmd_vel_nav_scaled",
+
+                        }.items(),
+                    ),
+                ],
+            ),
+        ]
+
+    locomotion_calibration = OpaqueFunction(
+        function=launch_locomotion_calibration,
     )
 
-    qos_adapter = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            os.path.join(
-                get_package_share_directory("cmd_vel_qos_adapter"),
-                "launch",
-                "cmd_vel_qos_adapter.launch.py",
-            )
-        ),
-        condition=IfCondition(
-            PythonExpression(["'", LaunchConfiguration("platform"), "' == 'g1'"])
-        ),
-        launch_arguments={
-            "use_sim_time": use_sim_time,
-            "input_topic": LaunchConfiguration("mux_output_topic"),
-            "output_topic": "/cmd_vel_rlsar",
-        }.items(),
+    # =====================================================================
+    # QoS adaptation
+    # =====================================================================
+    #
+    # G1:
+    #   /cmd_vel_nav_scaled -> QoS adapter -> /cmd_vel_rlsar
+    #
+    # Generic platforms:
+    #   The robot receives the selected command directly
+    #   from twist_mux.
+    # =====================================================================
+
+    def launch_qos_adapter(context):
+
+        robot_platform = (
+            platform.perform(context)
+            .strip()
+            .lower()
+        )
+
+        if robot_platform != "g1":
+            return []
+
+        return [
+
+            GroupAction(
+                scoped=True,
+                actions=[
+
+                    IncludeLaunchDescription(
+
+                        PythonLaunchDescriptionSource(
+                            os.path.join(
+                                get_package_share_directory(
+                                    "cmd_vel_qos_adapter"
+                                ),
+                                "launch",
+                                "cmd_vel_qos_adapter.launch.py",
+                            )
+                        ),
+
+                        launch_arguments={
+
+                            "use_sim_time": use_sim_time,
+
+                            "input_topic": "/cmd_vel_nav_scaled",
+
+                            "output_topic": "/cmd_vel_rlsar",
+
+                        }.items(),
+                    ),
+                ],
+            ),
+        ]
+
+    qos_adapter = OpaqueFunction(
+        function=launch_qos_adapter,
     )
 
     # -------------------------
     # RViz
     # -------------------------
-    rviz = IncludeLaunchDescription(
+    rviz__ = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             os.path.join(
                 get_package_share_directory("nav2_bringup"),
@@ -764,6 +771,24 @@ def generate_launch_description():
             )
         ),
         launch_arguments={"use_sim_time": use_sim_time}.items(),
+        condition=IfCondition(start_rviz),
+    )
+    rviz = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(
+                get_package_share_directory("nav2_bringup"),
+                "launch",
+                "rviz_launch.py",
+            )
+        ),
+        launch_arguments={
+            "use_sim_time": use_sim_time,
+            "rviz_config": os.path.join(
+                nav2_share,
+                "rviz",
+                "nav2_view.rviz",
+            ),
+        }.items(),
         condition=IfCondition(start_rviz),
     )
 
@@ -919,10 +944,25 @@ def generate_launch_description():
             choices=["g1", "generic"],
             description="Select the robot platform for velocity command routing.",
         ),
+        DeclareLaunchArgument("robot_model", default_value=""),
+        DeclareLaunchArgument("odom_topic", default_value=""),
+        DeclareLaunchArgument("original_scan_topic", default_value=""),
         DeclareLaunchArgument(
             "mux_output_topic",
-            default_value="/cmd_vel_mux",
+            default_value=PythonExpression([
+                "'/cmd_vel_mux' if '",
+                LaunchConfiguration("platform"),
+                "' == 'g1' else '/cmd_vel'"
+            ]),
             description="Velocity command selected by twist_mux.",
+        ),
+        DeclareLaunchArgument(
+            "navigation_command_topic",
+            default_value=PythonExpression([
+                "'/cmd_vel' if '",
+                LaunchConfiguration("platform"),
+                "' == 'g1' else '/cmd_vel_nav_raw'"
+            ]),
         ),
         DeclareLaunchArgument(
             "enable_navigation_goal_gate",
@@ -983,20 +1023,32 @@ def generate_launch_description():
 
 
         ros_distro_arg,
+
         navigation_mode_validation,
         navigation_goal_gate_resolution,
+
         log_params,
 
-        # Exactly one of these includes is enabled.
+        # --------------------------------------------------
+        # Command execution pipeline
+        # --------------------------------------------------
+
+        twist_mux_node,
+        locomotion_calibration,
+        qos_adapter,
+
+        # --------------------------------------------------
+        # Navigation or mapping
+        # --------------------------------------------------
+
         nav2_stack,
         slam_stack,
 
-        #bridge_delayed,
-        map_republisher_delayed,
-        #scan_timing_monitor_wifi_delayed,
+        # --------------------------------------------------
+        # Supporting services
+        # --------------------------------------------------
 
-        locomotion_calibration_delayed,
-        twist_mux_delayed,
-        qos_adapter_delayed,
+        map_republisher_delayed,
+
         rviz_delayed,
     ])

@@ -194,7 +194,7 @@ import uuid
 
 from g1_social_msgs.msg import ExplanationContext
 
-from g1_social_common.collaboration_states import (
+from g1_social_common import (
     STATE_WAITING,
 )
 

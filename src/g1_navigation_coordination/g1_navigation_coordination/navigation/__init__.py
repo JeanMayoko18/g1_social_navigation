@@ -9,12 +9,13 @@ from .obstacle_verification import (
     ObstacleClass,
     VerificationAttempt,
 )
+from .modes import LidarMode, VerificationMode, VerificationOutcome
 from .route_progress import RouteProgress, classify_route_progress
 from .attempts import VerificationAttemptManager
 from .path_obstacle import LidarCluster,BlockedPathObservation, has_measured_path_obstacle, select_path_obstacle
 from .lidar_tracking import LidarTracker, LidarTrackingUpdate
 from .resumption import Corridor, ResumeCheck, classify_cells, ResumeKey
-from .path_clearance import required_path_cells
+from .path_clearance import corridor_cells, required_path_cells
 
 __all__ = [
     "LidarTarget",
@@ -28,10 +29,14 @@ __all__ = [
     "LidarTracker",
     "LidarTrackingUpdate",
     "RouteProgress",
+    "corridor_cells",
     "classify_route_progress",
     "Corridor",
     "ResumeCheck",
     "required_path_cells",
     "classify_cells",
-    "ResumeKey"
+    "ResumeKey",
+    "LidarMode",
+    "VerificationMode",
+    "VerificationOutcome",
 ]

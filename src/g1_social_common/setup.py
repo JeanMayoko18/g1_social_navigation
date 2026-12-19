@@ -1,4 +1,5 @@
 from setuptools import find_packages, setup
+from glob import glob
 
 package_name = "g1_social_common"
 
@@ -7,7 +8,22 @@ setup(
     version="0.0.0",
     packages=find_packages(),
     data_files=[
-        ("share/" + package_name + "/config", ["config/languages.yaml"]),
+        # --------------------------------------------------
+        # CENTRAL LANGUAGE INDEX
+        # --------------------------------------------------
+
+        (
+            "share/" + package_name + "/config",
+            ["config/languages.yaml"],
+        ),
+        # --------------------------------------------------
+        # LANGUAGE-SPECIFIC TRANSLATION FILES
+        # --------------------------------------------------
+
+        (
+            "share/" + package_name + "/config/texts",
+            glob("config/texts/*.yaml"),
+        ),
         (
             "share/ament_index/resource_index/packages",
             ["resource/" + package_name],

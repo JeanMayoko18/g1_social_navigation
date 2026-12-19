@@ -150,7 +150,7 @@ import uuid
 
 from .direction_semantics import interpret_passage_direction
 
-from g1_social_common.collaboration_states import (
+from g1_social_common import (
     STATE_WAITING,
     STATE_WAITING_FOR_CONFIRMATION,
 )
@@ -1300,6 +1300,148 @@ class DirectionalConfirmationMixin:
         return True
 
     # --------------------------------------------------
+    # OMS-08 — REPORT DIRECTIONAL AGREEMENT
+    # --------------------------------------------------
+
+    def _report_closed_directional_agreement(self, finalization):
+        """
+        Report a terminal directional agreement after
+        confirmed HRI closure and final speech completion.
+
+        Preserve:
+            - the original human-requested direction;
+            - the resolved robot-relative direction;
+            - the confirmed social permission;
+            - the existing directional execution policy.
+
+        OMS-08 closes negotiation only.
+        It does not authorize navigation or revoke constraints.
+        """
+        if not self._coordination_enabled:
+            return False
+
+        entry = self._coordinated_dialogue_entry
+
+        # ==================================================
+        # COMMON — SOCIAL EPISODE ADMISSION
+        # ==================================================
+
+        if (
+            entry is None
+            or not self._scope
+            or self._denied_scope
+            or self._refusal_transaction is not None
+            or self._adaptation is not None
+            or self.pending_terminal_stop is not None
+        ):
+            return False
+
+        # ==================================================
+        # OMS-08 — EXACT NEGOTIATION IDENTITY
+        # ==================================================
+
+        goal, epoch, scope, context = entry
+
+        if (
+            goal != self.active_navigation_goal_id
+            or epoch != self._goal_epoch
+            or scope != self._scope
+            or context is None
+            or context
+                != self._mode_coordination.dialogue_completion_context()
+        ):
+            return False
+
+        # ==================================================
+        # DIRECTIONAL FINALIZATION — EXACT OWNERSHIP
+        # ==================================================
+
+        if (
+            not isinstance(finalization, dict)
+            or finalization is not self._directional_finalization
+            or finalization.get("phase") != "ANNOUNCED"
+            or finalization.get("scope") != scope
+            or not self._directional_announcement_complete
+            or not self._direction_semantic_ready
+        ):
+            return False
+
+        candidate = finalization.get("candidate")
+
+        if not isinstance(candidate, dict):
+            return False
+
+        if (
+            candidate.get("scope") != scope
+            or candidate.get("final_confirmation_received")
+                is not True
+            or candidate.get("interaction_id")
+                != finalization.get("interaction_id")
+            or candidate.get("final_confirmation_request_id")
+                != finalization.get("request_id")
+            or self._directional_confirmed_scope != scope
+            or self._directional_confirmed_interaction_id
+                != finalization.get("interaction_id")
+        ):
+            return False
+
+        # ==================================================
+        # AGREEMENT — PRESERVE HUMAN AND ROBOT REFERENCES
+        # ==================================================
+
+        requested = self._normalize_direction(
+            candidate.get("direction")
+        )
+
+        resolved = self._normalize_direction(
+            candidate.get("resolved_robot_direction")
+        )
+
+        if (
+            requested not in {"LEFT", "RIGHT"}
+            or resolved not in {"LEFT", "RIGHT"}
+            or self.confirmed_human_direction != requested
+            or self.confirmed_human_intent != "ALLOW_PASSAGE"
+            or self.dialogue_outcome != "ALLOW_CONFIRMED"
+            or not self._permission_applies_to_current_episode()
+        ):
+            return False
+
+        # ==================================================
+        # HRI — VERIFY COMPLETED TRANSACTION CLEANUP
+        # ==================================================
+
+        if (
+            self.pending_hri_close is not None
+            or self.pending_dialogue_request_id
+            or self.active_interaction_id
+            or self.dialogue_audio_recovery_pending
+            or self._hri_retry_after_close is not None
+            or getattr(
+                self,
+                "_hri_detached_close",
+                None,
+            ) is not None
+            or getattr(
+                self,
+                "_directional_next_stage",
+                None,
+            ) is not None
+        ):
+            return False
+
+        # ==================================================
+        # OMS-08 — TERMINAL AGREEMENT PUBLICATION
+        # ==================================================
+
+        return self._mode_coordination.publish_dialogue_finished(
+            context=context,
+            outcome="AGREEMENT",
+            dialogue_still_required=False,
+            resolution_mode="D",
+        )
+    
+    # --------------------------------------------------
     # CONFIRMED DIRECTIONAL CONSENT
     # --------------------------------------------------
 
@@ -1307,6 +1449,9 @@ class DirectionalConfirmationMixin:
         """
         Commit confirmed directional consent after the exact
         final announcement completes.
+
+        Report the terminal agreement to OMS-08 without
+        changing the effective directional execution policy.
 
         Return True only if this speech status belongs to
         the directional finalization transaction.
@@ -1332,6 +1477,10 @@ class DirectionalConfirmationMixin:
         if state not in {"COMPLETED", "FAILED", "CANCELED"}:
             return True
 
+        # ==================================================
+        # SPEECH FAILURE — EXISTING TECHNICAL RECOVERY
+        # ==================================================
+
         if state != "COMPLETED":
             finalization["phase"] = "FAILED"
             self._directional_announcement_complete = False
@@ -1341,6 +1490,10 @@ class DirectionalConfirmationMixin:
                 "HRI_TECHNICAL_FAILURE"
             )
             return True
+
+        # ==================================================
+        # DIRECTIONAL CONFIRMATION — EXACT SOCIAL CONTEXT
+        # ==================================================
 
         candidate = finalization.get("candidate")
         scope = self._social_scope_key()
@@ -1352,17 +1505,23 @@ class DirectionalConfirmationMixin:
             or self._released
             or self._denied_scope
             or self.pending_terminal_stop is not None
-            or candidate.get("final_confirmation_received") is not True
+            or candidate.get("final_confirmation_received")
+                is not True
             or candidate.get("final_confirmation_request_id")
                 != finalization.get("request_id")
             or candidate.get("interaction_id")
                 != finalization.get("interaction_id")
         ):
             finalization["phase"] = "FAILED"
+
             self._begin_autonomous_readaptation_announcement(
                 "HRI_TURN_UNAVAILABLE"
             )
             return True
+
+        # ==================================================
+        # DIRECTION — PRESERVE BOTH SPATIAL REFERENCES
+        # ==================================================
 
         requested = self._normalize_direction(
             candidate.get("direction")
@@ -1377,12 +1536,16 @@ class DirectionalConfirmationMixin:
             or resolved not in {"LEFT", "RIGHT"}
         ):
             finalization["phase"] = "FAILED"
+
             self._begin_autonomous_readaptation_announcement(
                 "HRI_TURN_UNAVAILABLE"
             )
             return True
 
-        # Record the original human permission.
+        # ==================================================
+        # CONSENT — RECORD ORIGINAL HUMAN PERMISSION
+        # ==================================================
+
         self.confirmed_human_intent = "ALLOW_PASSAGE"
         self.confirmed_human_direction = requested
         self.dialogue_outcome = "ALLOW_CONFIRMED"
@@ -1401,8 +1564,12 @@ class DirectionalConfirmationMixin:
             case["dialogue_outcome"] = "ALLOW_CONFIRMED"
             case["hri_closed"] = True
 
-        # Preserve exact confirmation identity after HRI closure.
+        # ==================================================
+        # HRI — PRESERVE EXACT CONFIRMATION IDENTITY
+        # ==================================================
+
         self._directional_confirmed_scope = scope
+
         self._directional_confirmed_interaction_id = (
             finalization["interaction_id"]
         )
@@ -1412,8 +1579,12 @@ class DirectionalConfirmationMixin:
         self.dialogue_retry_count = 0
         self.dialogue_speech_retry_count = 0
 
-        # No additional confirmation gate is introduced.
+        # ==================================================
+        # FINALIZATION — CONFIRMED AND ANNOUNCED
+        # ==================================================
+
         finalization["phase"] = "ANNOUNCED"
+
         self._directional_announcement_complete = True
         self._direction_semantic_ready = True
 
@@ -1423,5 +1594,19 @@ class DirectionalConfirmationMixin:
             "next=DIRECTIONAL_NAV2_HANDOFF"
         )
 
+        # ==================================================
+        # OMS-08 — NEGOTIATION COMPLETED
+        # ==================================================
+
+        self._report_closed_directional_agreement(
+            finalization
+        )
+
+        # ==================================================
+        # MODE D — EXISTING DIRECTIONAL RESOLUTION
+        # ==================================================
+
         self._release_navigation(requested)
+
         return True
+

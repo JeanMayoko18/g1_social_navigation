@@ -1,0 +1,23 @@
+# Common social costmap layer.
+# Independent of the robot model.
+# Activation is controlled by perception profiles.
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      social_layer:
+        plugin: social_costmap::SocialLayer
+        enabled: false
+        input_message_type: social_zone_array
+        social_zones_topic: /social_perception/social_zones
+        observation_timeout_sec: 0.8
+        transform_tolerance_sec: 0.2
+        include_tentative_tracks: false
+        include_lost_tracks: false
+        lethal_person_radius_m: 0.35
+        maximum_social_cost: 252
+        minimum_social_cost: 10
+        gaussian_cutoff: 3.0
+        social_cost_forward_only: true
+        subscription_qos_depth: 10
+        subscription_qos_reliability: reliable

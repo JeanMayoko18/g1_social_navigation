@@ -2,6 +2,8 @@
 
 import tempfile
 import threading
+import time
+from contextlib import nullcontext
 import wave
 import json
 
@@ -17,7 +19,7 @@ from std_msgs.msg import Bool
 
 
 class PCASRNode(Node):
-    """PC microphone -> Faster-Whisper -> ROS4HRI LiveSpeech."""
+    """Robot or PC microphone -> Faster-Whisper -> ROS4HRI LiveSpeech."""
 
     LOCALES = {
         "fr": "fr_FR",
@@ -127,6 +129,23 @@ class PCASRNode(Node):
         self.audio_phase = "IDLE"
         self.audio_sequence = 0
         self.audio_queue = deque(maxlen=128)
+        self.robot_topic = self.declare_parameter("robot_mic_topic", "disabled").value
+        self.robot_last_frame = float("-inf")
+        self.robot_buffer = bytearray()
+        self.chunk_frames = max(1, int(self.sample_rate * self.chunk_ms / 1000))
+        self.robot_enabled = self.robot_topic not in ("", "disabled")
+        self.use_robot = False
+        if self.robot_enabled:
+            try:
+                from audio_common_msgs.msg import AudioData
+            except ImportError:
+                self.get_logger().warning("AudioData unavailable; using PC microphone")
+                self.robot_enabled = False
+            else:
+                from rclpy.qos import qos_profile_sensor_data
+                self.create_subscription(
+                    AudioData, self.robot_topic, self._robot_audio, qos_profile_sensor_data
+                )
 
         self.audio_command_sub = self.create_subscription(
             String,
@@ -275,6 +294,11 @@ class PCASRNode(Node):
                     return
 
                 self.audio_turn = turn
+                self.robot_buffer.clear()
+                self.use_robot = self.robot_enabled and self._robot_live()
+                self.get_logger().info(
+                    f"ASR input: {self.robot_topic if self.use_robot else 'PC microphone'}"
+                )
                 self.audio_phase = "PREPARING"
                 self.audio_sequence = 0
                 self.audio_queue.clear()
@@ -290,6 +314,7 @@ class PCASRNode(Node):
                     return
 
                 self.audio_queue.clear()
+                self.robot_buffer.clear()
                 self.audio_phase = "OPENING"
 
             elif (
@@ -297,13 +322,35 @@ class PCASRNode(Node):
                 and command == "CANCEL"
             ):
                 self.audio_turn = None
+                self.robot_buffer.clear()
                 self.audio_phase = "IDLE"
                 self.audio_queue.clear()
 
-    def _audio_callback(self, data, frames, timing, status):
+    def _robot_live(self):
+        return time.monotonic() - self.robot_last_frame < 0.5
+
+    def _robot_audio(self, msg):
+        """Reframe TIAGo mono PCM packets into the same blocks as PortAudio."""
+        if not msg.data or len(msg.data) % 2:
+            return
+        with self.audio_lock:
+            self.robot_last_frame = time.monotonic()
+            if not self.use_robot or self.audio_phase not in (
+                "PREPARING", "OPENING", "LISTENING", "RECORDING"
+            ):
+                return
+            self.robot_buffer.extend(msg.data)
+            size = self.chunk_frames * 2
+            while len(self.robot_buffer) >= size:
+                block = self.robot_buffer[:size]
+                del self.robot_buffer[:size]
+                self._audio_callback(np.frombuffer(block, dtype="<i2"), self.chunk_frames,
+                                     None, None, robot=True)
+
+    def _audio_callback(self, data, frames, timing, status, *, robot=False):
         """Discard robot audio and retain only authorized human audio."""
         with self.audio_lock:
-            if self.audio_turn is None:
+            if self.audio_turn is None or robot != self.use_robot:
                 return
 
             if status:
@@ -355,7 +402,24 @@ class PCASRNode(Node):
                 data.reshape(-1).copy(),
             ))
 
-    def _record_utterance(self):
+    def _needs_pc(self):
+        # Called under audio_lock. Never splice two microphones into one utterance.
+        if not self.robot_enabled:
+            return True
+        if self.audio_phase not in ("PREPARING", "READY", "OPENING", "LISTENING", "RECORDING"):
+            return False
+        if self.use_robot and not self._robot_live():
+            self.use_robot = False
+            self.robot_buffer.clear()
+            self.audio_queue.clear()
+            if self.audio_phase == "RECORDING":
+                self.audio_phase = "FAILED"
+                self._audio_status_locked("FAILED", reason="ROBOT_STREAM_LOST")
+                return False
+            self.get_logger().warning("Robot audio stopped; using PC microphone")
+        return not self.use_robot
+
+    def _record_utterance(self, pc_open):
         """Capture one bounded utterance from an already running stream."""
         chunk_sec = self.chunk_ms / 1000.0
 
@@ -378,6 +442,8 @@ class PCASRNode(Node):
             and not self.stop_event.is_set()
         ):
             with self.audio_lock:
+                if self._needs_pc() != pc_open:
+                    return None
                 if (
                     owner is not None
                     and self.audio_turn != owner
@@ -577,36 +643,30 @@ class PCASRNode(Node):
 
     def _recognition_loop(self):
         """Keep capture warm and reject results from obsolete turns."""
-        chunk_frames = max(
-            1,
-            int(
-                self.sample_rate
-                * self.chunk_ms
-                / 1000.0
-            ),
-        )
-
         while (
             rclpy.ok()
             and not self.stop_event.is_set()
         ):
             try:
-                with sd.InputStream(
+                with self.audio_lock:
+                    pc_open = self._needs_pc()
+                stream = sd.InputStream(
                     samplerate=self.sample_rate,
                     channels=1,
                     dtype="int16",
                     device=self.audio_device,
-                    blocksize=chunk_frames,
+                    blocksize=self.chunk_frames,
                     callback=self._audio_callback,
-                ):
+                ) if pc_open else nullcontext()
+                with stream:
                     while (
                         rclpy.ok()
                         and not self.stop_event.is_set()
                     ):
-                        captured = self._record_utterance()
+                        captured = self._record_utterance(pc_open)
 
                         if captured is None:
-                            continue
+                            break
 
                         owner, audio = captured
 

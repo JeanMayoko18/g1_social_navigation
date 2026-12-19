@@ -1,9 +1,7 @@
 """Admission de l'événement social canonique."""
 
-from g1_social_common.collaboration_states import (
+from g1_social_common import (
     STATE_STOPPING_FOR_SOCIAL_CONFLICT,
-)
-from g1_social_common.social_navigation_events import (
     SOCIAL_EVENT_INTRUSION_CONFIRMED,
     normalize_social_navigation_event,
 )

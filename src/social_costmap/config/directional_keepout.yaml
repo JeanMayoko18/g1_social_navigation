@@ -1,0 +1,19 @@
+# Common directional navigation configuration.
+# Activation is controlled by the existing policy.
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      directional_keepout:
+        plugin: nav2_costmap_2d::KeepoutFilter
+        enabled: true
+        filter_info_topic: /social_navigation/directional_filter_info
+        transform_tolerance: 0.2
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      directional_keepout:
+        plugin: nav2_costmap_2d::KeepoutFilter
+        enabled: true
+        filter_info_topic: /social_navigation/directional_filter_info
+        transform_tolerance: 0.2

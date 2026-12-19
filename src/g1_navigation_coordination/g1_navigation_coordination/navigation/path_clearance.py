@@ -1,6 +1,9 @@
 """Estimate observed coverage of the initial route from finite LiDAR returns."""
 
-from math import ceil, hypot, sqrt
+from math import floor, ceil, hypot, isfinite, sqrt
+from typing import AbstractSet, Optional, Sequence, Set, Tuple
+
+from .path_obstacle import Point2D
 
 import numpy as np
 
@@ -49,6 +52,45 @@ def corridor_cells(path, robot_xy, lookahead, width, cell, body_radius):
 
     return required
 
+def required_path_cells(
+    path: Sequence[Point2D],
+    *,
+    lookahead_m: float,
+    half_width_m: float,
+    cell_size_m: float,
+) -> Set[Tuple[int, int]]:
+    """Build the fixed odom grid for the initially blocked route."""
+    dimensions = (lookahead_m, half_width_m, cell_size_m)
+    if any(not isfinite(value) or value <= 0 for value in dimensions):
+        raise ValueError("Path and grid dimensions must be finite and positive")
+
+    if len(path) < 2:
+        return set()
+
+    if any(not isfinite(x) or not isfinite(y) for x, y in path):
+        return set()
+
+    # Build the complete route region once. The robot may still move
+    # between opening verification and reaching a confirmed stop.
+    return corridor_cells(
+        path=path,
+        robot_xy=path[0],
+        lookahead=lookahead_m,
+        width=half_width_m,
+        cell=cell_size_m,
+        body_radius=0.0,
+    )
+
+def required_path_cells(path, robot_xy, lookahead, width, cell, body_radius):
+    """Return the cells of the remaining path that require clearance evidence."""
+    return corridor_cells(
+        path=path,
+        robot_xy=robot_xy,
+        lookahead=lookahead,
+        width=width,
+        cell=cell,
+        body_radius=body_radius,
+    )
 
 def measure_volume(required, origin, hits, cell, z_min, z_max):
     """Classify a finite set of odom cells over the specified height interval.

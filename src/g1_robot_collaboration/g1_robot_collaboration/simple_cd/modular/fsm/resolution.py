@@ -143,28 +143,91 @@ class SocialResolutionMixin:
             self._enter_mode_c_resolution()
             return
 
+        # --------------------------------------------------
+        # INITIAL SPEECH FAILURE BEFORE HRI OPENING
+        # --------------------------------------------------
+
+        if not speech_completed:
+
+            self._begin_autonomous_readaptation_announcement(
+                "INITIAL_SPEECH_UNAVAILABLE",
+                not_opened_entry=(
+                    self._coordinated_dialogue_entry
+                ),
+            )
+
+            return
         # ==================================================
         # FIXED MODE D — COMMUNICATION AND DIALOGUE
         # ==================================================
 
-        if not speech_completed:
-            self._begin_autonomous_readaptation_announcement(
-                "INITIAL_SPEECH_UNAVAILABLE"
-            )
-            return
-
         self._enter_mode_d_resolution()
 
-    def _enter_coordinated_social_resolution(self, *, speech_completed):
-        """Dispatch a bound encounter using the supervisor's navigation mode."""
+    # --------------------------------------------------
+    # PRESERVE FINALIZED DIRECTIONAL AGREEMENT
+    # --------------------------------------------------
 
-        # --------------------------------------------------
-        # COMMON — ACTIVE ENCOUNTER
-        # --------------------------------------------------
+    def _has_finalized_directional_agreement(self):
+        """
+        Identify a finalized directional agreement belonging
+        to the current social episode.
+
+        This check protects the effective directional policy
+        during supervisor mode reconciliation.
+
+        It does not establish execution readiness.
+        """
+        finalization = getattr(
+            self,
+            "_directional_finalization",
+            None,
+        )
 
         if (
             not self._scope
-            or self._released
+            or self._episode_mode != "D"
+            or self._denied_scope
+            or self.dialogue_outcome != "ALLOW_CONFIRMED"
+            or self.confirmed_human_intent != "ALLOW_PASSAGE"
+            or self.confirmed_human_direction not in {
+                "LEFT",
+                "RIGHT",
+            }
+            or not isinstance(finalization, dict)
+            or finalization.get("scope") != self._scope
+            or finalization.get("phase") != "ANNOUNCED"
+        ):
+            return False
+
+        candidate = finalization.get("candidate")
+
+        return bool(
+            isinstance(candidate, dict)
+            and candidate.get("scope") == self._scope
+            and candidate.get("final_confirmation_received")
+                is True
+            and candidate.get("direction")
+                == self.confirmed_human_direction
+            and candidate.get("interaction_id")
+                == finalization.get("interaction_id")
+            and candidate.get("final_confirmation_request_id")
+                == finalization.get("request_id")
+        )
+    
+    def _enter_coordinated_social_resolution(
+        self,
+        *,
+        speech_completed,
+    ):
+        """
+        Activate the confirmed mode when the current
+        social episode is ready.
+
+        Retain the exact OMS-08 completion context
+        when the FSM consumes an N-D admission.
+        """
+        if (
+            not self._scope
             or self._denied_scope
             or self.pending_terminal_stop is not None
         ):
@@ -180,40 +243,90 @@ class SocialResolutionMixin:
         ):
             return
 
-        # --------------------------------------------------
-        # MODE C — AUTONOMOUS ROUTE REVIEW
-        # --------------------------------------------------
+        # ==================================================
+        # N-C — SUPERVISOR AUTONOMOUS MODE
+        # ==================================================
 
         if state.mode == "N-C":
-            self._episode_mode = "C"
 
-            # The existing review timer evaluates the initial route and
-            # alternatives once the physical hold is confirmed.
+            # OMS-08 closes the negotiation but does not
+            # invalidate the finalized directional agreement.
+            if self._has_finalized_directional_agreement():
+                return
+
+            if not self._released:
+                self._episode_mode = "C"
+
             return
 
-        # --------------------------------------------------
-        # MODE D — EXACT SUPERVISOR CONFIRMATION
-        # --------------------------------------------------
+        # ==================================================
+        # N-D — NEGOTIATED RESOLUTION ADMISSION
+        # ==================================================
 
-        if state.mode != "N-D" or self.interaction != "dialogue":
+        if (
+            state.mode != "N-D"
+            or self.interaction != "dialogue"
+        ):
             return
 
-        if not self._mode_coordination.take_dialogue_confirmation(encounter_id):
+        if self._released:
+
+            # Preserve the existing transition conditions
+            # from a prepared autonomous restart to N-D.
+            if (
+                self._episode_mode != "C"
+                or self._nav_phase != "DIRECT_NAV2_WAIT_STOP"
+                or self._control is not None
+                or not self.nav2_cancel_confirmed
+                or not self.stable_stop_confirmed
+                or not self._stopped()
+            ):
+                return
+
+        if not self._mode_coordination.take_dialogue_confirmation(
+            encounter_id
+        ):
             return
+
+        # ==================================================
+        # OMS-08 — BIND THE CONSUMED DIALOGUE ADMISSION
+        # ==================================================
+
+        self._coordinated_dialogue_entry = (
+            self.active_navigation_goal_id,
+            self._goal_epoch,
+            self._scope,
+            self._mode_coordination.dialogue_completion_context(),
+        )
+
+        # ==================================================
+        # EXISTING HANDOFF RECONCILIATION
+        # ==================================================
+
+        if self._released:
+            self._initial_resume_key = None
+            self._released = False
+            self._nav_phase = "SOCIAL"
 
         self._episode_mode = "D"
         self.announcement_context_key = None
         self.current_announcement_action = ""
 
-        # --------------------------------------------------
-        # MODE D — RETAINED CONSENT AND COMMUNICATION
-        # --------------------------------------------------
+        # ==================================================
+        # EXISTING RETAINED CONSENT POLICY
+        # ==================================================
 
         self._restore_retained_same_person_consent()
 
         if self._permission_applies_to_current_episode():
-            self._release_navigation(self.confirmed_human_direction)
+            self._release_navigation(
+                self.confirmed_human_direction
+            )
             return
+
+        # ==================================================
+        # EXISTING COMMUNICATION POLICY
+        # ==================================================
 
         if not speech_completed:
             self._begin_autonomous_readaptation_announcement(
@@ -258,8 +371,8 @@ class SocialResolutionMixin:
             self._pending_coordinated_resolution = None
             return
 
-        if self._released:
-            return
+        #if self._released:
+        #    return
 
         # ==================================================
         # SUPERVISOR — CHECK THE BOUND ENCOUNTER

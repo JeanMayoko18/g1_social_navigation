@@ -48,6 +48,9 @@ class CDInitializationMixin:
         self._handled = set()
         self._watermarks = {}
         self._goal_epoch = 0
+        
+        # Terminal cleanup ownership is independent of the active goal.
+        self._terminal_cleanup = None
         self._ready_goals = set()
 
         self._released = False

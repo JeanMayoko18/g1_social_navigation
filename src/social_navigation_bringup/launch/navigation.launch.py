@@ -9,7 +9,7 @@ determines how this command reaches the robot base.
 
 Robot hardware is started separately using the platform's own bringup.
 """
-from g1_social_common.dialogue_texts import DEFAULT_DIALOGUE_LANGUAGE, supported_languages
+from g1_social_common import DEFAULT_DIALOGUE_LANGUAGE, supported_languages
 
 import os
 
@@ -23,8 +23,6 @@ from launch_ros.actions import Node
 
 
 # These names must match the installed ROS packages.
-NAVIGATION_PACKAGE = "social_nav2"
-BRINGUP_PACKAGE = "social_navigation_bringup"
 NAVIGATION_PACKAGE = "social_nav2"
 BRINGUP_PACKAGE = "social_navigation_bringup"
 
@@ -57,6 +55,9 @@ def generate_launch_description():
             choices=["g1", "generic"],
             description="Robot platform used for command routing.",
         ),
+        DeclareLaunchArgument("robot_model", default_value=""),
+        DeclareLaunchArgument("odom_topic", default_value=""),
+        DeclareLaunchArgument("original_scan_topic", default_value=""),
         DeclareLaunchArgument(
             "profile",
             default_value="A",
@@ -171,6 +172,9 @@ def generate_launch_description():
     # The public argument "profile" is named "perception_profile" downstream.
     forwarded_names = (
         "platform",
+        "robot_model",
+        "odom_topic",
+        "original_scan_topic",
         "interaction",
         "navigation_mode",
         "map",

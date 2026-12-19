@@ -1,3 +1,5 @@
+#!/usr/bin/env python3
+
 """
 HRI manager launch.
 
@@ -19,70 +21,152 @@ Responsibilities
 
 This launch owns only the project-level HRI manager.
 
-It does NOT:
-- launch ROS4HRI;
-- launch dialogue_manager;
-- own speech synthesis;
-- publish navigation commands.
+Configuration precedence:
 
-ROS4HRI integration is owned by
-g1_hri/launch/ros4hri_adapter.launch.py.
+    Explicit launch override
+              |
+              v
+    Shared social_system.yaml
+              |
+              v
+    Internal node defaults
 
-The system orchestrator decides whether the HRI manager and the
-ROS4HRI compatibility layer are launched for interaction=dialogue.
-"""
+Turn cue configuration:
 
-"""
-Launch the project-level HRI manager.
+    turn_cue_enabled=auto
+        -> preserve the YAML configuration
 
-Load shared configuration before applying explicit launch overrides.
-ROS4HRI integration and speech synthesis are launched separately.
+    turn_cue_enabled=true
+        -> explicitly enable turn cues
+
+    turn_cue_enabled=false
+        -> explicitly disable turn cues
+
+Constraints:
+    - Preserve existing HRI parameters.
+    - Apply only explicitly requested overrides.
+    - Preserve boolean parameter types.
+    - Do not own navigation commands.
+    - Do not modify dialogue authorization policies.
+    - Do not launch ROS4HRI or speech synthesis.
 """
 
 import os
 
-from ament_index_python.packages import get_package_share_directory
+from ament_index_python.packages import (
+    get_package_share_directory,
+)
 
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+
+from launch.actions import (
+    DeclareLaunchArgument,
+    OpaqueFunction,
+    LogInfo,
+)
+
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
 
-def generate_launch_description():
-    hri_enabled = LaunchConfiguration("hri_enabled")
-    params_file = LaunchConfiguration("params_file")
+def _launch_hri_manager(context):
+    """Resolve HRI configuration and construct the manager node."""
 
-    default_params_file = os.path.join(
-        get_package_share_directory("social_navigation_bringup"),
-        "config",
-        "social_system.yaml",
-    )
+    hri_enabled = LaunchConfiguration("hri_enabled")
+
+    params_file = LaunchConfiguration(
+        "params_file"
+    ).perform(context)
+
+    turn_cue_enabled = LaunchConfiguration(
+        "turn_cue_enabled"
+    ).perform(context).strip().lower()
+
+    # ---------------------------------------------------------
+    # VALIDATE OPTIONAL OVERRIDE
+    # ---------------------------------------------------------
+
+    if turn_cue_enabled not in ("auto", "true", "false"):
+        raise ValueError(
+            f"Unsupported turn_cue_enabled value: "
+            f"{turn_cue_enabled!r}"
+        )
+
+    # ---------------------------------------------------------
+    # EXPLICIT PARAMETER OVERRIDES
+    # ---------------------------------------------------------
+
+    overrides = {
+        "enabled": ParameterValue(
+            hri_enabled,
+            value_type=bool,
+        ),
+    }
+
+    # Do not override the YAML value in automatic mode.
+    if turn_cue_enabled != "auto":
+        overrides["turn_cue_enabled"] = (
+            turn_cue_enabled == "true"
+        )
+
+    # ---------------------------------------------------------
+    # PARAMETER PRECEDENCE
+    # ---------------------------------------------------------
+
+    parameters = [
+        params_file,
+        overrides,
+    ]
+
+    # ---------------------------------------------------------
+    # HRI MANAGER
+    # ---------------------------------------------------------
 
     hri_manager = Node(
         package="g1_hri",
         executable="hri_manager_node",
         name="hri_manager",
         output="screen",
-        parameters=[
-            params_file,
-            {
-                "enabled": ParameterValue(
-                    hri_enabled,
-                    value_type=bool,
-                ),
-            },
-        ],
+        parameters=parameters,
+    )
+
+    configuration_source = (
+        "YAML configuration"
+        if turn_cue_enabled == "auto"
+        else "explicit launch override"
+    )
+
+    return [
+        LogInfo(
+            msg=(
+                "[HRI CONFIGURATION] "
+                f"turn_cue_enabled={turn_cue_enabled} | "
+                f"source={configuration_source}"
+            )
+        ),
+        hri_manager,
+    ]
+
+
+def generate_launch_description():
+    """Declare arguments and defer HRI configuration resolution."""
+
+    default_params_file = os.path.join(
+        get_package_share_directory("g1_social_bringup"),
+        "config",
+        "social_system.yaml",
     )
 
     return LaunchDescription([
+
         DeclareLaunchArgument(
             "hri_enabled",
             default_value="true",
             choices=["true", "false"],
             description="Enable project-level HRI processing.",
         ),
+
         DeclareLaunchArgument(
             "turn_cue_enabled",
             default_value="auto",
@@ -92,10 +176,13 @@ def generate_launch_description():
                 "the YAML configuration."
             ),
         ),
+
         DeclareLaunchArgument(
             "params_file",
             default_value=default_params_file,
             description="Path to the shared ROS parameter YAML file.",
         ),
-        hri_manager,
+
+        OpaqueFunction(function=_launch_hri_manager),
+
     ])

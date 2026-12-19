@@ -146,13 +146,12 @@ import time
 
 from .direction_semantics import interpret_passage_direction
 
-from g1_social_common.collaboration_states import (
+from g1_social_common import (
     STATE_WAITING,
     STATE_WAITING_FOR_HUMAN,
     STATE_WAITING_FOR_CONFIRMATION,
+    get_dialogue_text,
 )
-from g1_social_common.dialogue_texts import get_dialogue_text
-
 
 class ModeDDialogueMixin:
     """Provide configuration-specific negotiated dialogue policies."""
@@ -363,7 +362,7 @@ class ModeDDialogueMixin:
                 "HRI_TURN_UNAVAILABLE"
             )
             return
-
+        
         if getattr(
             self,
             "demo_robot_only_single_yes",
@@ -375,7 +374,7 @@ class ModeDDialogueMixin:
             )
 
             return self._request_passage_clarification()
-
+        
         request = self._new_dialogue_request()
 
         if request is None:
@@ -440,8 +439,10 @@ class ModeDDialogueMixin:
 
         request.request_type = "PASSAGE_CLARIFICATION"
         request.context = "SOCIAL_CONFLICT"
+        renewal = getattr(self, "_renewal_scope", None) == self._scope and self._scope is not None
+        self._renewal_scope = None
         request.question = get_dialogue_text(
-            "passage",
+            "post_refusal_renewal" if renewal else "passage",
             self.language,
         )
 
@@ -633,17 +634,9 @@ class ModeDDialogueMixin:
                     return
 
         if stage in directional_stages:
-            # Keep the transcript tied to this validated turn during dispatch.
-            # The handler can resolve the reply, refuse, or schedule a retry.
-            self._directional_spoken_turn = (
-                (interaction_id, request_id)
-                if str(msg.utterance or "").strip()
-                else None
+            return self._handle_directional_dialogue_response(
+                msg
             )
-            try:
-                return self._handle_directional_dialogue_response(msg)
-            finally:
-                self._directional_spoken_turn = None
 
         if self._spatial_response_is_ambiguous(msg):
             self.get_logger().warning(
@@ -915,14 +908,6 @@ class ModeDDialogueMixin:
             "DIRECTION_FINAL_CONFIRMATION",
         }
 
-        if (
-            request_type == "DIRECTION_REFERENCE_CLARIFICATION"
-            and retry_reason is None
-            and getattr(self, "_directional_spoken_turn", None)
-                == (self.active_interaction_id, self.pending_dialogue_request_id)
-        ):
-            retry_reason = "UNRECOGNIZED_REPLY"
-
         max_retries = 2 if directional else 3
 
         if initiative:
@@ -1031,7 +1016,7 @@ class ModeDDialogueMixin:
                 request_type,
                 retry_reason=retry_reason,
             )
-
+        
         if request_type == "PASSAGE_CLARIFICATION":
             question_key = "passage"
             context = "SOCIAL_CONFLICT"

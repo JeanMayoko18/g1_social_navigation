@@ -1,5 +1,7 @@
 """Convert a stamped LaserScan into beam observations and obstacle groups."""
 
+from g1_social_common.route_observation import ScanBeams, LidarScanFrame
+
 from dataclasses import dataclass
 from math import cos, hypot, isclose, isfinite, pi, sin
 from typing import List, Optional, Tuple
@@ -11,61 +13,8 @@ from tf2_ros import Buffer, TransformException
 from ..navigation.path_obstacle import Point2D
 
 
-@dataclass(frozen=True)
-class ScanBeams:
-    """Angular samples and scan-plane geometry at acquisition time."""
-
-    frame_id: str
-    angle_min: float
-    angle_increment: float
-    range_min: float
-    range_max: float
-    ranges: Tuple[float, ...]
-    empty_range_value: Optional[float]
-
-    # Origin of the published scan frame, expressed in odom.
-    frame_origin_odom: Point2D
-
-    # XY projections of the scan frame's unit axes into odom.
-    x_axis_odom: Point2D
-    y_axis_odom: Point2D
-
-    def measured_point(self, index: int) -> Optional[Point2D]:
-        """Return a measured endpoint in scan coordinates, if available."""
-        distance = self.ranges[index]
-
-        if (
-            not isfinite(distance)
-            or not self.range_min <= distance <= self.range_max
-            or distance == self.empty_range_value
-        ):
-            return None
-
-        angle = self.angle_min + index * self.angle_increment
-        return distance * cos(angle), distance * sin(angle)
-
-    def to_odom(self, point: Point2D) -> Point2D:
-        """Transform a point from the published scan plane into odom XY."""
-        x, y = point
-        return (
-            self.frame_origin_odom[0]
-            + self.x_axis_odom[0] * x
-            + self.y_axis_odom[0] * y,
-            self.frame_origin_odom[1]
-            + self.x_axis_odom[1] * x
-            + self.y_axis_odom[1] * y,
-        )
 
 
-@dataclass(frozen=True)
-class LidarScanFrame:
-    """Obstacle groups and original beam observations from one scan."""
-
-    scan_stamp_ns: int
-    groups_odom: Tuple[Tuple[Point2D, ...], ...]
-
-    # Older callers may construct a frame from timestamp and groups alone.
-    beams: Optional[ScanBeams] = None
 
 
 def _segment_scan(

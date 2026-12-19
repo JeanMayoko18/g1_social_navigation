@@ -5650,54 +5650,102 @@ bool RL_Real_G1_EDU23::UnitreeLocoStop()
 void RL_Real_G1_EDU23::RunUnitreeLocoBackend()
 {
     // ------------------------------------------------------------
-    // Safety check: the Unitree locomotion client must exist.
+    // 0. LocoClient must exist
     // ------------------------------------------------------------
+
     if (!loco_client_)
     {
-        if (ShouldPrintEvery("unitree_loco_no_client", 1.0))
+        if (
+            ShouldPrintEvery(
+                "unitree_loco_no_client",
+                1.0
+            )
+        )
         {
-            std::cerr << "[LOCO][ERROR] LocoClient is not initialized"
-                      << std::endl;
+            std::cerr
+                << "[LOCO][ERROR] "
+                << "LocoClient is not initialized"
+                << std::endl;
         }
+
         return;
     }
+
+    // ------------------------------------------------------------
+    // 1. Read current velocity request
+    // ------------------------------------------------------------
 
     float vx = 0.0f;
     float vy = 0.0f;
     float wz = 0.0f;
 
-    #ifdef USE_ROS
-        const bool fresh = GetFreshCmdVel(vx, vy, wz);
-    #else
-        const bool fresh = GetFreshIpcCmdVel(vx, vy, wz);
-    #endif
+#ifdef USE_ROS
+
+    const bool fresh =
+        GetFreshCmdVel(
+            vx,
+            vy,
+            wz
+        );
+
+#else
+
+    const bool fresh =
+        GetFreshIpcCmdVel(
+            vx,
+            vy,
+            wz
+        );
+
+#endif
+
+    // Reject invalid numerical commands.
+    if (
+        !std::isfinite(vx) ||
+        !std::isfinite(vy) ||
+        !std::isfinite(wz)
+    )
+    {
+        std::cerr
+            << "[LOCO SAFETY] "
+            << "Non-finite velocity command rejected."
+            << std::endl;
+
+        ClearCmdVelUnsafe();
+        QueueLocoStop();
+
+        return;
+    }
 
     // ------------------------------------------------------------
-    // Deadband: very small values are treated as zero.
+    // Deadband
     // ------------------------------------------------------------
+
     const bool zero_cmd =
         std::abs(vx) < 0.01f &&
         std::abs(vy) < 0.01f &&
         std::abs(wz) < 0.01f;
 
     // ------------------------------------------------------------
-    // Persistent internal state.
+    // Persistent command state
     // ------------------------------------------------------------
+
     static bool moving = false;
     static bool stopped_once = false;
-
 
     static auto motion_start_tp =
         std::chrono::steady_clock::now();
 
+    // ============================================================
+    // 2. RPC FAULT RECOVERY
+    // ============================================================
+
     if (loco_rpc_fault_latched_.load())
     {
-        // Never reuse a velocity command that existed before or during
-        // an uncertain RPC state.
+        // Never reuse the command which existed during the fault.
         ClearCmdVelUnsafe();
 
         moving = false;
-        stopped_once = true;
 
         const bool lowstate_ok =
             IsLowStateFresh();
@@ -5708,16 +5756,10 @@ void RL_Real_G1_EDU23::RunUnitreeLocoBackend()
         const bool physically_stopped =
             loco_physical_stop_confirmed_.load();
 
-        // ------------------------------------------------------------
-        // STOP RPC has not yet been confirmed.
-        //
-        // Retry only:
-        //   - after the cooldown,
-        //   - when no SDK call is already running.
-        //
-        // QueueLocoStop() only publishes one new generation. The worker
-        // remains the sole owner of the actual SDK StopMove() calls.
-        // ------------------------------------------------------------
+        // --------------------------------------------------------
+        // StopMove RPC not confirmed yet.
+        // --------------------------------------------------------
+
         if (!stop_rpc_ok)
         {
             const auto now =
@@ -5726,24 +5768,31 @@ void RL_Real_G1_EDU23::RunUnitreeLocoBackend()
             bool retry_due = false;
 
             {
-                std::lock_guard<std::mutex> lk(loco_recovery_mtx_);
+                std::lock_guard<std::mutex> lk(
+                    loco_recovery_mtx_
+                );
 
                 retry_due =
                     loco_fault_stop_retry_after_tp_
-                        .time_since_epoch().count() == 0 ||
-                    now >= loco_fault_stop_retry_after_tp_;
+                        .time_since_epoch()
+                        .count() == 0 ||
+                    now >=
+                        loco_fault_stop_retry_after_tp_;
 
-                if (retry_due &&
-                    !loco_call_in_progress_.load())
+                if (
+                    retry_due &&
+                    !loco_call_in_progress_.load()
+                )
                 {
                     loco_fault_stop_retry_after_tp_ =
                         now +
                         std::chrono::duration_cast<
-                            std::chrono::steady_clock::duration>(
-                                std::chrono::duration<double>(
-                                    loco_fault_stop_retry_delay_sec_
-                                )
-                            );
+                            std::chrono::steady_clock::duration
+                        >(
+                            std::chrono::duration<double>(
+                                loco_fault_stop_retry_delay_sec_
+                            )
+                        );
                 }
                 else
                 {
@@ -5754,7 +5803,8 @@ void RL_Real_G1_EDU23::RunUnitreeLocoBackend()
             if (retry_due)
             {
                 std::cerr
-                    << "[LOCO SAFETY] Retrying StopMove after RPC fault."
+                    << "[LOCO SAFETY] "
+                    << "Retrying StopMove after RPC fault."
                     << std::endl;
 
                 QueueLocoStop();
@@ -5763,25 +5813,42 @@ void RL_Real_G1_EDU23::RunUnitreeLocoBackend()
             return;
         }
 
-        // ------------------------------------------------------------
-        // A successful StopMove RPC is necessary but not sufficient.
-        // We also require fresh telemetry showing sustained stillness.
-        // ------------------------------------------------------------
-        if (!lowstate_ok || !physically_stopped)
+        // --------------------------------------------------------
+        // Successful RPC STOP alone is not sufficient.
+        // We also require fresh LowState proving physical stillness.
+        // --------------------------------------------------------
+
+        if (
+            !lowstate_ok ||
+            !physically_stopped
+        )
         {
+            if (
+                ShouldPrintEvery(
+                    "loco_waiting_physical_stop",
+                    1.0
+                )
+            )
+            {
+                std::cout
+                    << "[LOCO SAFETY] "
+                    << "Waiting for physical stop confirmation"
+                    << " lowstate_ok="
+                    << static_cast<int>(lowstate_ok)
+                    << " physical_stop="
+                    << static_cast<int>(physically_stopped)
+                    << std::endl;
+            }
+
             return;
         }
-        
-        // ------------------------------------------------------------
-        // RPC recovery complete.
+
+        // --------------------------------------------------------
+        // Recovery complete.
         //
-        // We stay in the SAME Unitree locomotion mode.
-        // Do NOT call BalanceStand(), Start(), or change FSM state.
-        //
-        // The command which existed during the RPC fault has already
-        // been invalidated. A new command must arrive before Move()
-        // can be issued again.
-        // ------------------------------------------------------------
+        // Do not automatically replay any old command.
+        // --------------------------------------------------------
+
         ClearCmdVelUnsafe();
 
         loco_rpc_fault_latched_.store(false);
@@ -5789,7 +5856,9 @@ void RL_Real_G1_EDU23::RunUnitreeLocoBackend()
         loco_physical_stop_confirmed_.store(false);
 
         {
-            std::lock_guard<std::mutex> lk(loco_recovery_mtx_);
+            std::lock_guard<std::mutex> lk(
+                loco_recovery_mtx_
+            );
 
             loco_stillness_timer_started_ = false;
 
@@ -5797,27 +5866,33 @@ void RL_Real_G1_EDU23::RunUnitreeLocoBackend()
                 std::chrono::steady_clock::time_point{};
         }
 
+        moving = false;
+
+        // Force the normal path to be able to issue a fresh StopMove
+        // if no new command arrives after recovery.
+        stopped_once = false;
+
         std::cout
-            << "[LOCO SAFETY] RPC recovery complete. "
-            << "Motion remains in LOCO mode; "
-            << "waiting for a new velocity command."
+            << "[LOCO SAFETY] "
+            << "RPC recovery complete. "
+            << "Waiting for a NEW velocity command."
             << std::endl;
 
         return;
-
     }
 
-    // ------------------------------------------------------------
-    // CASE 0:
-    // Safety lock active after a timeout.
-    //
-    // The robot is allowed to move again only after:
-    //   - a zero command is received, OR
-    //   - the command becomes stale / not fresh.
-    // ------------------------------------------------------------
+    // ============================================================
+    // 3. MAX-MOTION SAFETY LOCK
+    // ============================================================
+
     if (loco_safety_locked_)
     {
-        if (!fresh || zero_cmd)
+        // A zero/stale command confirms the stop condition,
+        // but does not itself request motion.
+        if (
+            !fresh ||
+            zero_cmd
+        )
         {
             if (!stopped_once)
             {
@@ -5829,14 +5904,22 @@ void RL_Real_G1_EDU23::RunUnitreeLocoBackend()
             return;
         }
 
-        if (IsUnlockCommand(vx, vy, wz))
+        // A clearly different command may unlock this protection.
+        if (
+            IsUnlockCommand(
+                vx,
+                vy,
+                wz
+            )
+        )
         {
             std::cerr
-                << "[LOCO SAFETY] Unlock command accepted. "
-                << "Leaving safety lock."
+                << "[LOCO SAFETY] "
+                << "Unlock command accepted."
                 << std::endl;
 
             loco_safety_locked_ = false;
+
             moving = false;
             stopped_once = false;
         }
@@ -5844,68 +5927,81 @@ void RL_Real_G1_EDU23::RunUnitreeLocoBackend()
         {
             if (!stopped_once)
             {
-                //UnitreeLocoStop();
                 QueueLocoStop();
                 stopped_once = true;
             }
 
-            std::cerr
-                << "[LOCO SAFETY] Command rejected because it is similar "
-                << "to the locked dangerous command."
-                << std::endl;
+            if (
+                ShouldPrintEvery(
+                    "loco_locked_command_rejected",
+                    1.0
+                )
+            )
+            {
+                std::cerr
+                    << "[LOCO SAFETY] "
+                    << "Command rejected because motion "
+                    << "safety lock is active."
+                    << std::endl;
+            }
 
             return;
         }
     }
 
-    // ------------------------------------------------------------
-    // CASE 1:
-    // Fresh and non-zero command.
-    // ------------------------------------------------------------
-    if (fresh && !zero_cmd)
+    // ============================================================
+    // 4. FRESH NON-ZERO COMMAND
+    // ============================================================
+
+    if (
+        fresh &&
+        !zero_cmd
+    )
     {
         stopped_once = false;
 
         if (!moving)
         {
             moving = true;
-            motion_start_tp = std::chrono::steady_clock::now();
 
-            std::cout << "[LOCO] Motion started." << std::endl;
+            motion_start_tp =
+                std::chrono::steady_clock::now();
+
+            std::cout
+                << "[LOCO] Motion started."
+                << std::endl;
         }
 
         const double motion_age =
             std::chrono::duration<double>(
-                std::chrono::steady_clock::now() - motion_start_tp
+                std::chrono::steady_clock::now()
+                - motion_start_tp
             ).count();
 
         // --------------------------------------------------------
-        // Maximum continuous motion duration.
-        //
-        // This is NOT a global timer.
-        // It resets whenever the robot stops.
-        //
-        // Example:
-        //   move 10 s -> stop -> move 10 s : OK
-        //   move continuously > max_motion_duration_sec_ : blocked
+        // Optional maximum continuous-motion duration.
+        // 0 disables this protection.
         // --------------------------------------------------------
-        if (max_motion_duration_sec_ > 0.0 &&
-            motion_age > max_motion_duration_sec_)
+
+        if (
+            max_motion_duration_sec_ > 0.0 &&
+            motion_age >
+                max_motion_duration_sec_
+        )
         {
             std::cerr
-                << "[LOCO SAFETY] Maximum continuous motion duration exceeded ("
+                << "[LOCO SAFETY] "
+                << "Maximum continuous motion duration exceeded ("
                 << motion_age
-                << " s). Forcing StopMove() and locking motion."
+                << " s)."
                 << std::endl;
 
-            //UnitreeLocoStop();
             QueueLocoStop();
-
-            // Clear internal command buffer.
             ClearCmdVelUnsafe();
 
             moving = false;
             stopped_once = true;
+
             loco_safety_locked_ = true;
 
             locked_vx_ = vx;
@@ -5916,7 +6012,7 @@ void RL_Real_G1_EDU23::RunUnitreeLocoBackend()
         }
 
         // --------------------------------------------------------
-        // Normal motion command.
+        // Rate-limit LocoClient::Move()
         // --------------------------------------------------------
 
         static auto last_move_send_tp =
@@ -5926,30 +6022,38 @@ void RL_Real_G1_EDU23::RunUnitreeLocoBackend()
             std::chrono::steady_clock::now();
 
         const double move_send_age =
-            last_move_send_tp.time_since_epoch().count() == 0
-                ? std::numeric_limits<double>::infinity()
-                : std::chrono::duration<double>(
-                    now - last_move_send_tp
-                ).count();
+            last_move_send_tp
+                .time_since_epoch()
+                .count() == 0
+            ? std::numeric_limits<double>::infinity()
+            : std::chrono::duration<double>(
+                now - last_move_send_tp
+            ).count();
 
-        constexpr double kMoveSendPeriodSec = 0.04;
+        constexpr double kMoveSendPeriodSec =
+            0.04;
 
-        if (move_send_age >= kMoveSendPeriodSec)
+        if (
+            move_send_age >=
+            kMoveSendPeriodSec
+        )
         {
             last_move_send_tp = now;
-            QueueLocoMove(vx, vy, wz);
+
+            QueueLocoMove(
+                vx,
+                vy,
+                wz
+            );
         }
 
         return;
-
     }
 
-    // ------------------------------------------------------------
-    // CASE 2:
-    // No fresh command OR explicit zero command.
-    //
-    // Stop only once to avoid spamming StopMove().
-    // ------------------------------------------------------------
+    // ============================================================
+    // 5. STALE / ZERO COMMAND
+    // ============================================================
+
     if (!stopped_once)
     {
         QueueLocoStop();
@@ -5957,8 +6061,8 @@ void RL_Real_G1_EDU23::RunUnitreeLocoBackend()
     }
 
     moving = false;
-    return;
 }
+
 
 int RL_Real_G1_EDU23::GetCurrentFsmId()
 {

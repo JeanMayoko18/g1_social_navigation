@@ -16,7 +16,7 @@ This mixin never authorizes CandidateTrajectory or FollowPath.
 import json
 import time
 
-from g1_social_common.collaboration_states import (
+from g1_social_common import (
     STATE_NAVIGATING,
 )
 

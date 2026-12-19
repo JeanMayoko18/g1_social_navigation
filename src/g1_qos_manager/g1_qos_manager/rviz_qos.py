@@ -25,6 +25,7 @@ The caller must provide a Node instance capable of inspecting the ROS graph.
 
 from pathlib import Path
 from typing import Dict
+import yaml
 
 from rclpy.node import Node
 from rclpy.qos import (
@@ -571,6 +572,23 @@ def generate_rviz_qos_config(
     _validate_template_resolution(
         text
     )
+
+    # Remove disabled image panels entirely, including their ROS subscriptions.
+    hidden = {
+        spec["topic"] for spec in topic_specs.values()
+        if spec["topic"].startswith("/visualization/raw_images_disabled/")
+    }
+    if hidden:
+        config = yaml.safe_load(text)
+        manager = config["Visualization Manager"]
+        manager["Displays"] = [
+            display for display in manager["Displays"]
+            if not (
+                display.get("Class") == "rviz_default_plugins/Image"
+                and display["Topic"]["Value"] in hidden
+            )
+        ]
+        text = yaml.safe_dump(config, sort_keys=False)
 
     # -------------------------------------------------------------------------
     # OUTPUT

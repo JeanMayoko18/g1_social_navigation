@@ -1,0 +1,53 @@
+# Factored navigation configuration.
+
+controller_server:
+  ros__parameters:
+    FollowPath:
+      desired_linear_vel: 0.2
+      lookahead_dist: 0.6
+      min_lookahead_dist: 0.4
+      max_lookahead_dist: 0.9
+      lookahead_time: 1.5
+      min_approach_linear_velocity: 0.08
+      approach_velocity_scaling_dist: 0.6
+      regulated_linear_scaling_min_radius: 0.9
+      regulated_linear_scaling_min_speed: 0.11
+      cost_scaling_dist: 0.32
+      cost_scaling_gain: 1.0
+      inflation_cost_scaling_factor: 8.0
+      use_rotate_to_heading: true
+      rotate_to_heading_angular_vel: 0.18
+      rotate_to_heading_min_angle: 0.35
+      max_angular_accel: 0.2
+      allow_reversing: false
+      transform_tolerance: 0.2
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      obstacle_layer:
+        scan:
+          min_obstacle_height: 0.0
+          observation_persistence: 0.0
+          expected_update_rate: 0.0
+          footprint_clearing_enabled: true
+      static_layer:
+        enabled: true
+      inflation_layer:
+        enabled: true
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      voxel_layer:
+        scan:
+          min_obstacle_height: 0.0
+          observation_persistence: 0.0
+          expected_update_rate: 0.0
+          footprint_clearing_enabled: true
+      width: 3.0
+      height: 3.0
+      camera_obstacle_layer:
+        camera_depth:
+          obstacle_min_range: 0.0
+          obstacle_max_range: 1.5
+          raytrace_min_range: 0.0
+          raytrace_max_range: 1.8

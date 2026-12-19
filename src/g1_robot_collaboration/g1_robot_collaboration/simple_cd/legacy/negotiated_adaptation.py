@@ -8,7 +8,7 @@ import copy
 
 from std_msgs.msg import String
 from g1_social_msgs.msg import DialogueRequest, ExplanationText
-from g1_social_common.collaboration_states import STATE_WAITING
+from g1_social_common import STATE_WAITING
 
 
 class NegotiatedAdaptationMixin:

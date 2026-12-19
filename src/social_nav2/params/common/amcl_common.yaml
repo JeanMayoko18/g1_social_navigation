@@ -1,0 +1,12 @@
+# Shared particle filter and localization parameters.
+
+amcl:
+  ros__parameters:
+    pf_err: 0.05
+    pf_z: 0.99
+    resample_interval: 1
+    save_pose_rate: 0.5
+    recovery_alpha_fast: 0.0
+    recovery_alpha_slow: 0.0
+    tf_broadcast: true
+    transform_tolerance: 1.0

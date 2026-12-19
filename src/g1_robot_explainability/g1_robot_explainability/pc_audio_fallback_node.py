@@ -78,7 +78,7 @@ from g1_social_msgs.msg import (
     SpeechStatus,
 )
 
-from g1_social_common.dialogue_texts import (
+from g1_social_common import (
     normalize_dialogue_language,
 )
 

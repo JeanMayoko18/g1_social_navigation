@@ -125,7 +125,7 @@ import uuid
 
 from g1_social_msgs.msg import DirectionalConstraintRequest
 
-from g1_social_common.collaboration_states import (
+from g1_social_common import (
     STATE_WAITING,
 )
 
@@ -463,6 +463,18 @@ class DirectionalConstraintsMixin:
                 f"request={request.request_id} | "
                 f"reason={status.reason}"
             )
+            
+            # Record consumed terminal evidence without changing revocation.
+            cleanup = getattr(self, "_terminal_cleanup", None)
+
+            if cleanup is not None:
+                key = tuple(
+                    getattr(request, field)
+                    for field in identity_fields
+                )
+
+                if key == cleanup.get("directional_key"):
+                    cleanup["directional_revoked_key"] = key
 
             self._directional_request = None
             self._directional_status = None

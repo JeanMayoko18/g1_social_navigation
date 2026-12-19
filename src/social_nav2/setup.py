@@ -4,11 +4,50 @@ from glob import glob
 
 package_name = 'social_nav2'
 
+
+def robot_configuration_data_files():
+    """Install shared and robot-specific YAML directories."""
+
+    entries = []
+
+    for directory in (
+        "params/common",
+        "params/robots",
+        "config/locomotion_calibration",
+        "config/mapping",
+    ):
+
+        for current, subdirs, filenames in os.walk(directory):
+
+            subdirs.sort()
+
+            files = [
+                os.path.join(current, filename)
+                for filename in sorted(filenames)
+                if filename.endswith((".yaml", ".yml"))
+            ]
+
+            if files:
+
+                entries.append((
+                    os.path.join(
+                        "share",
+                        package_name,
+                        current,
+                    ),
+                    files,
+                ))
+
+    return entries
+
+
 setup(
     name=package_name,
     version='0.0.0',
     packages=find_packages(exclude=['test']),
     data_files=[
+        # Shared and robot-specific configurations
+        *robot_configuration_data_files(),
         # Ament index
         (
             'share/ament_index/resource_index/packages',
@@ -25,6 +64,16 @@ setup(
         (
             os.path.join('share', package_name, 'launch'),
             glob('launch/*.py')
+        ),
+        
+        # RViz configuration
+        (
+            os.path.join(
+                'share',
+                package_name,
+                'rviz'
+            ),
+            glob('rviz/*.rviz')
         ),
 
         # Params files
@@ -51,51 +100,6 @@ setup(
             )
         ),
 
-        # Locomotion calibration base parameters
-        (
-            os.path.join(
-                'share',
-                package_name,
-                'params',
-                'locomotion_calibration'
-            ),
-            glob(
-                'params/locomotion_calibration/*.yaml'
-            )
-        ),
-
-        # Forward lateral compensation profiles
-        (
-            os.path.join(
-                'share',
-                package_name,
-                'params',
-                'locomotion_calibration',
-                'profiles',
-                'lateral'
-            ),
-            glob(
-                'params/locomotion_calibration/'
-                'profiles/lateral/*.yaml'
-            )
-        ),
-
-        # Forward heading compensation profiles
-        (
-            os.path.join(
-                'share',
-                package_name,
-                'params',
-                'locomotion_calibration',
-                'profiles',
-                'heading'
-            ),
-            glob(
-                'params/locomotion_calibration/'
-                'profiles/heading/*.yaml'
-            )
-        ),
-        
         # ROS distribution overlays: Foxy / Humble
         (
             os.path.join(
@@ -126,7 +130,7 @@ setup(
     zip_safe=True,
     maintainer='jean',
     maintainer_email='icmayoko18@gmail.com',
-    description='G1 Nav2 bringup (fake base)',
+    description='Multi-platform social navigation bringup',
     license='Apache License 2.0',
     extras_require={
         'test': [

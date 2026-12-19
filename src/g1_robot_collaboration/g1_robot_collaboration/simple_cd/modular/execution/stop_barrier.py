@@ -258,7 +258,7 @@ Constraints:
 import math
 import time
 
-from g1_social_common.collaboration_states import (
+from g1_social_common import (
     STATE_STOPPING_FOR_SOCIAL_CONFLICT,
     STATE_WAITING,
 )

@@ -23,7 +23,10 @@ It republishes selected remote camera streams onto perception-local
 topics. Downstream perception nodes MUST use the local topics whenever
 the ingress is active.
 
-The node does not:
+For unregistered depth, project the input onto the RGB grid before
+publishing the aligned topics.
+
+The default relay does not:
     - start camera hardware;
     - perform inference;
     - process images;
@@ -118,14 +121,21 @@ class ImageIngressNode(Node):
                 self.rgb_output_topic,
             )
 
-        if self.enable_depth:
+        register_depth = self.declare_parameter("register_depth", False).value
+        if register_depth and self.enable_depth:
+            from .depth_registration import DepthRegistration
+            rgb_info = self.declare_parameter("rgb_camera_info_input_topic", "").value
+            if not rgb_info:
+                raise ValueError("Depth registration requires rgb_camera_info_input_topic")
+            self.registration = DepthRegistration(self, rgb_info)
+        elif self.enable_depth:
             self._create_relay(
                 Image,
                 self.depth_input_topic,
                 self.depth_output_topic,
             )
 
-        if self.enable_camera_info:
+        if self.enable_camera_info and not register_depth:
             self._create_relay(
                 CameraInfo,
                 self.camera_info_input_topic,

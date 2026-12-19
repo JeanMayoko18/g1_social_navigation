@@ -97,7 +97,7 @@ but never owns:
     - hardware TF
     - low-level G1 control
 """
-from g1_social_common.dialogue_texts import DEFAULT_DIALOGUE_LANGUAGE, supported_languages
+from g1_social_common import DEFAULT_DIALOGUE_LANGUAGE, supported_languages
 
 import importlib.util
 import os
@@ -204,7 +204,246 @@ def _start_after_readiness(
         )
     ]
 
+
+# ==================================================
+# ROBOT CONFIGURATION REVIEW
+# ==================================================
+
+def _camera_config(model, transport, remote, config_file=""):
+    """Resolve the hardware inputs and the shared YOLO, fusion and RViz topics."""
+    from pathlib import Path
+    import yaml
+    from rclpy.validate_full_topic_name import validate_full_topic_name
+
+    path = Path(get_package_share_directory("social_nav2")) / "params/common/interfaces.yaml"
+    registry = yaml.safe_load(path.read_text())["interfaces"]["perception"]
+    key = model.lower().replace("-", "_")
+    default = "unitree" if key.startswith("unitree") else registry["default"]
+    overrides = {}
+    if config_file:
+        overrides = yaml.safe_load(Path(config_file).expanduser().read_text())
+        if not isinstance(overrides, dict):
+            raise ValueError("camera_config_file must contain a YAML mapping")
+    profile = overrides.pop("profile", registry["models"].get(key, default))
+    if not isinstance(profile, str) or profile not in registry["profiles"]:
+        raise ValueError(f"Unknown camera profile: {profile}")
+    inputs = dict(registry["profiles"][profile])
+    allowed = {"rgb_topic", "depth_topic", "camera_info_topic", "rgb_camera_info_topic",
+               "camera_optical_frame", "register_depth", "transport"}
+    unknown = set(overrides) - allowed
+    if unknown:
+        raise ValueError(f"Unknown camera settings: {unknown}")
+    inputs.update(overrides)
+    if not isinstance(inputs.get("register_depth"), bool):
+        raise ValueError("register_depth must be true or false")
+    register = inputs["register_depth"]
+    topics = ["rgb_topic", "depth_topic", "camera_info_topic"]
+    if register:
+        topics.append("rgb_camera_info_topic")
+    for name in topics:
+        if not isinstance(inputs.get(name), str) or not inputs[name]:
+            raise ValueError(f"Missing camera setting: {name}")
+        validate_full_topic_name(inputs[name])
+    frame = inputs.get("camera_optical_frame")
+    if not isinstance(frame, str) or not frame or frame.startswith("/") or any(ch.isspace() for ch in frame):
+        raise ValueError("Invalid camera_optical_frame")
+    if transport == "auto":
+        transport = inputs["transport"]
+    if transport not in ("raw", "compressed"):
+        raise ValueError(f"Invalid camera transport: {transport}")
+    rgb_topic = inputs["rgb_topic"]
+    if remote:
+        rgb_topic = (
+            "/perception/transport/color" if transport == "compressed"
+            else "/perception/ingress/color/image_raw"
+        )
+    # Unaligned depth needs registration even on the camera host.
+    ingress = remote or register
+    return {
+        "model": model,
+        "profile": profile,
+        "transport": transport,
+        "register_depth": register,
+        "rgb_input": inputs["rgb_topic"],
+        "depth_input": inputs["depth_topic"],
+        "camera_info_input": inputs["camera_info_topic"],
+        "rgb_camera_info_input": inputs.get("rgb_camera_info_topic", inputs["camera_info_topic"]),
+        "rgb_topic": rgb_topic,
+        "depth_topic": "/perception/ingress/aligned_depth/image_raw" if ingress else inputs["depth_topic"],
+        "camera_info_topic": "/perception/ingress/aligned_depth/camera_info" if ingress else inputs["camera_info_topic"],
+        "camera_optical_frame": frame,
+    }
+
+
+def _load_review_functions(path):
+    """Load configuration functions without starting a launch."""
+    import runpy
+    return runpy.run_path(str(path))
+
+
+def _review_robot_configuration(context):
+    """Resolve and inspect a robot configuration without starting nodes."""
+
+    import json
+    import yaml
+
+    from pathlib import Path
+
+    def value(name, default=""):
+        return LaunchConfiguration(
+            name,
+            default=default,
+        ).perform(context).strip()
+
+    bringup_share = Path(
+        get_package_share_directory(
+            "social_navigation_bringup"
+        )
+    )
+
+    nav2_share = Path(
+        get_package_share_directory("social_nav2")
+    )
+
+    params = nav2_share / "params"
+
+    resolver = _load_review_functions(
+        bringup_share / "launch/robot_interfaces.py"
+    )
+
+    report = resolver["prepare_robot_configuration"](
+        params_dir=params,
+        platform=value("platform", "g1"),
+        robot_model=value("robot_model"),
+        controller=value("controller", "dwb"),
+        navigation_mode=value("navigation_mode", "nav2"),
+        calibrated=(
+            value("enable_locomotion_calibration", "false")
+            == "true"
+        ),
+        nav2_params_file=value("nav2_params_file"),
+        amcl_params_file=value("amcl_params_file"),
+        slam_params_file=value("slam_params_file"),
+        odom_topic=value("odom_topic"),
+        scan_topic=value("scan_topic"),
+    )
+
+    messages = [
+        "[CONFIGURATION REVIEW]",
+        json.dumps(report, indent=2),
+        "[CAMERA INTERFACE REVIEW] " + json.dumps(_camera_config(
+            report["configuration"]["robot_model"],
+            value("camera_transport", "auto"),
+            value("host") != value("camera_host", "robot"),
+            value("camera_config_file"),
+        ), indent=2),
+    ]
+
+    motion = resolver["describe_motion_interfaces"](
+        params_dir=params,
+        platform=report["configuration"]["platform"],
+        robot_model=report["configuration"]["robot_model"],
+        review_cmd_vel_topic=value("review_cmd_vel_topic"),
+    )
+
+    messages.append(
+        "[MOTION INTERFACE REVIEW] "
+        + json.dumps(motion, indent=2)
+    )
+
+    if value("navigation_mode", "nav2") == "nav2":
+
+        from launch import LaunchContext
+
+        helpers = _load_review_functions(
+            nav2_share / "launch/nav2_launch_helpers.py"
+        )
+
+        profile = value("profile", "A").upper()
+
+        review_context = LaunchContext()
+
+        review_context.launch_configurations.update({
+
+            "controller": value("controller", "dwb"),
+
+            "perception_profile": profile,
+
+            "interaction": value("interaction", "none"),
+
+            "ros_distro": value("ros_distro", "auto"),
+
+            "navigation_speed": value(
+                "navigation_speed",
+                "0.20",
+            ),
+
+            "use_sim_time": value(
+                "use_sim_time",
+                "false",
+            ),
+
+            "base_frame": value(
+                "base_frame",
+                "base_footprint",
+            ),
+
+            "odom_frame": value(
+                "odom_frame",
+                "odom",
+            ),
+
+            "enable_navigation_goal_gate": (
+                "true"
+                if profile in {"C", "D"}
+                else "false"
+            ),
+        })
+
+        result = helpers["prepare_shared_configuration"](
+            review_context,
+            None,
+            str(nav2_share),
+            review=True,
+            report=report,
+        )
+
+        messages.append(
+            f"[CONFIGURATION] {result['runtime_path']}"
+        )
+
+        messages.append(
+            f"[STATIC COMPLETE] {result['static_complete']}"
+        )
+
+        for issue in result["issues"]:
+
+            messages.append(
+                f"[REVIEW REQUIRED] {issue}"
+            )
+
+    messages.append(
+        "[OK] Configuration review only"
+    )
+
+    messages.append(
+        "[OK] No robot nodes requested"
+    )
+
+    return [LogInfo(msg=message) for message in messages]
+
+
 def _resolve_and_launch(context):
+
+    # Configuration inspection must precede all node creation.
+    review = LaunchConfiguration(
+        "configuration_review",
+        default="false",
+    ).perform(context).strip().lower()
+
+    if review == "true":
+        return _review_robot_configuration(context)
+
     resolver = _load_system_resolver()
 
     profile = LaunchConfiguration("profile").perform(context)
@@ -219,7 +458,9 @@ def _resolve_and_launch(context):
     ).perform(context).strip().lower()
 
     platform = LaunchConfiguration("platform").perform(context)
-    motion_cmd_vel_topic = "/cmd_vel_rlsar" if platform == "g1" else "/cmd_vel_mux"
+    motion_cmd_vel_topic = (
+    "/cmd_vel_rlsar" if platform == "g1" else "/cmd_vel"
+)
 
     demo_robot_only_single_yes = LaunchConfiguration(
         "demo_robot_only_single_yes"
@@ -267,10 +508,6 @@ def _resolve_and_launch(context):
 
     controller = LaunchConfiguration(
         "controller"
-    ).perform(context)
-
-    camera_transport = LaunchConfiguration(
-        "camera_transport"
     ).perform(context)
 
     navigation_speed = LaunchConfiguration(
@@ -351,6 +588,36 @@ def _resolve_and_launch(context):
     )
 
     camera_host = LaunchConfiguration("camera_host").perform(context)
+    model = LaunchConfiguration("robot_model").perform(context).strip() or platform
+    pc_all = plan.deployment == "pc_all"
+    enable_visualization = (
+        enable_visualization and plan.host == "pc" and plan.deployment != "robot_all"
+    )
+    enable_raw_image_visualization = (
+        enable_visualization and enable_social_rviz and enable_raw_image_visualization
+    )
+    show_yolo = enable_raw_image_visualization and enable_yolo
+    native_tts = LaunchConfiguration("native_tts_action").perform(context).strip()
+    if pc_all:
+        native_tts = "disabled"
+    elif native_tts in ("", "auto"):
+        native_tts = "/tts_engine/tts" if model == "tiago" else "disabled"
+    robot_mic = LaunchConfiguration("robot_mic_topic").perform(context).strip()
+    if robot_mic == "auto":
+        robot_mic = "/audio_in/raw" if pc_all or model == "tiago" else "disabled"
+    speaker = LaunchConfiguration("robot_speaker").perform(context).strip()
+    if not pc_all:
+        speaker = "disabled"
+    elif speaker == "auto":
+        speaker = "unitree" if model == "g1" else "/audio_out/raw"
+    speaker_rate = LaunchConfiguration("robot_speaker_rate").perform(context)
+    if speaker_rate == "auto":
+        speaker_rate = "22000" if model == "tiago" else "16000"
+    camera = _camera_config(
+        model, LaunchConfiguration("camera_transport").perform(context), plan.host != camera_host,
+        LaunchConfiguration("camera_config_file").perform(context).strip(),
+    )
+    camera_transport = camera["transport"]
 
     # Profile B uses camera obstacles. Profiles C and D use social perception.
     # Profile A uses LiDAR only.
@@ -363,10 +630,9 @@ def _resolve_and_launch(context):
         and (vision_is_local or social_perception_is_local)
     )
 
-    # Request remote depth only on the host assigned to social perception.
-    remote_depth_required = (
+    depth_ingress_required = (
         image_roles_enabled
-        and plan.host != camera_host
+        and (plan.host != camera_host or camera["register_depth"])
         and social_perception_is_local
     )
 
@@ -384,29 +650,13 @@ def _resolve_and_launch(context):
 
     if (
         visualization_is_local
+        and pc_all
         and enable_raw_image_visualization
     ):
-        if remote_rgb_required:
-            visualization_rgb_topic = (
-                "/perception/transport/color"
-                if camera_transport == "compressed"
-                else "/perception/ingress/color/image_raw"
-    )
-        elif plan.host == camera_host:
-            visualization_rgb_topic = (
-                "/camera/camera/color/image_raw"
-            )
-
-        if remote_depth_required:
-            visualization_depth_topic = (
-                "/perception/ingress/"
-                "aligned_depth/image_raw"
-            )
-        elif plan.host == camera_host:
-            visualization_depth_topic = (
-                "/camera/camera/"
-                "aligned_depth_to_color/image_raw"
-            )
+        if remote_rgb_required or plan.host == camera_host:
+            visualization_rgb_topic = camera["rgb_topic"]
+        if depth_ingress_required or plan.host == camera_host:
+            visualization_depth_topic = camera["depth_topic"]
 
     role_map = ", ".join(
         f"{role}={role_host}"
@@ -430,7 +680,8 @@ def _resolve_and_launch(context):
 
     actions = [
         LogInfo(msg="=" * 72),
-        LogInfo(msg="G1 SYSTEM PLAN"),
+        LogInfo(msg=f"{model.upper()} SYSTEM PLAN"),
+        LogInfo(msg=f"Camera            : {camera if image_roles_enabled else 'disabled'}"),
         LogInfo(msg="=" * 72),
         LogInfo(msg=f"Host              : {plan.host}"),
         LogInfo(msg=f"ROS distribution  : {plan.ros_distro}"),
@@ -471,6 +722,14 @@ def _resolve_and_launch(context):
     # ---------------------------------------------------------
     # IMAGE TRANSPORT
     # ---------------------------------------------------------
+    # Remote RViz requests JPEG previews only. Depth always stays raw.
+    remote_view = image_roles_enabled and plan.deployment == "robot_all" and plan.host == "robot"
+    if remote_view:
+        actions.append(Node(
+            package="g1_social_perception", executable="rviz_image_link",
+            arguments=["send", "--rgb", camera["rgb_topic"]], output="screen",
+        ))
+
     if image_roles_enabled and camera_transport == "compressed":
 
         # The peer may enable YOLO independently of this host.
@@ -490,7 +749,7 @@ def _resolve_and_launch(context):
                         "compressed",
                     ],
                     remappings=[
-                        ("in", "/camera/camera/color/image_raw"),
+                        ("in", camera["rgb_input"]),
                         ("out/compressed", "/social_navigation/camera/color/compressed"),
                     ],
                     output="screen",
@@ -518,7 +777,7 @@ def _resolve_and_launch(context):
     # ---------------------------------------------------------
     # IMAGE INGRESS
     # ---------------------------------------------------------
-    if remote_rgb_required or remote_depth_required:
+    if remote_rgb_required or depth_ingress_required:
 
         image_ingress_launch = os.path.join(
             bringup_share,
@@ -540,19 +799,22 @@ def _resolve_and_launch(context):
                     ),
                     "enable_depth": (
                         "true"
-                        if remote_depth_required
+                        if depth_ingress_required
                         else "false"
                     ),
                     "enable_camera_info": (
                         "true"
-                        if remote_depth_required
+                        if depth_ingress_required
                         else "false"
                     ),
-                    #"rgb_input_topic": "/camera/camera/color/image_raw",
+                    "register_depth": "true" if camera["register_depth"] else "false",
+                    "depth_input_topic": camera["depth_input"],
+                    "camera_info_input_topic": camera["camera_info_input"],
+                    "rgb_camera_info_input_topic": camera["rgb_camera_info_input"],
                     "rgb_input_topic": (
                         "/perception/transport/color"
                         if camera_transport == "compressed"
-                        else "/camera/camera/color/image_raw"
+                        else camera["rgb_input"]
                     ),
                 }.items(),
 
@@ -602,7 +864,7 @@ def _resolve_and_launch(context):
             ],
         )
 
-    if remote_depth_required:
+    if depth_ingress_required:
         depth_readiness = Node(
             package="social_navigation_bringup",
             executable="wait_for_image_ingress",
@@ -651,22 +913,9 @@ def _resolve_and_launch(context):
                 name="person_yolo_track_source",
                 output="screen",
                 parameters=[{
-                    "image_topic": (
-                        "/perception/transport/color"
-                        if remote_rgb_required
-                        and camera_transport == "compressed"
-                        else (
-                            "/perception/ingress/color/image_raw"
-                            if remote_rgb_required
-                            else "/camera/camera/color/image_raw"
-                        )
-                    ),
+                    "image_topic": camera["rgb_topic"],
 
-                    "publish_debug_image": (
-                        enable_visualization
-                        and enable_social_rviz
-                        and plan.owns("visualization")
-                    ),
+                    "publish_debug_image": remote_view or (show_yolo and visualization_is_local),
 
                     "debug_image_topic": "/yolo/dbg_image",
                     "output_topic": "/yolo/detections",
@@ -688,16 +937,7 @@ def _resolve_and_launch(context):
                 ),
                 launch_arguments={
                     "enable_yolo": "true",
-                    "input_image_topic": (
-                        "/perception/transport/color"
-                        if remote_rgb_required
-                        and camera_transport == "compressed"
-                        else (
-                            "/perception/ingress/color/image_raw"
-                            if remote_rgb_required
-                            else "/camera/camera/color/image_raw"
-                        )
-                    ),
+                    "input_image_topic": camera["rgb_topic"],
                 }.items(),
             )
 
@@ -764,38 +1004,10 @@ def _resolve_and_launch(context):
                 social_perception_launch
             ),
             launch_arguments={
-                "rgb_topic": (
-                    "/perception/transport/color"
-                    if (
-                        remote_rgb_required
-                        and camera_transport == "compressed"
-                    )
-                    else (
-                        "/perception/ingress/color/image_raw"
-                        if remote_rgb_required
-                        else "/camera/camera/color/image_raw"
-                    )
-                ),
-
-                "depth_topic": (
-                    "/perception/ingress/"
-                    "aligned_depth/image_raw"
-                    if remote_depth_required
-                    else (
-                        "/camera/camera/"
-                        "aligned_depth_to_color/image_raw"
-                    )
-                ),
-
-                "camera_info_topic": (
-                    "/perception/ingress/"
-                    "aligned_depth/camera_info"
-                    if remote_depth_required
-                    else (
-                        "/camera/camera/"
-                        "aligned_depth_to_color/camera_info"
-                    )
-                ),
+                "camera_optical_frame": camera["camera_optical_frame"],
+                "rgb_topic": camera["rgb_topic"],
+                "depth_topic": camera["depth_topic"],
+                "camera_info_topic": camera["camera_info_topic"],
 
                 "language": language,
                 "identity_backend": identity_backend,
@@ -929,33 +1141,29 @@ def _resolve_and_launch(context):
 
         # HRI manager.
         # The child launch must load this file into the HRI node.
-        actions.append(
-            IncludeLaunchDescription(
-                PythonLaunchDescriptionSource(
-                    hri_launch
-                ),
-
-                launch_arguments={
-                    "hri_enabled": "true",
-                    "params_file": os.path.join(
-                        bringup_share,
-                        "config",
-                        "social_system.yaml",
-                    ),
-                    "turn_cue_enabled": turn_cue_enabled,
-                }.items(),
-
-            )
+        hri = IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(hri_launch),
+            launch_arguments={
+                "hri_enabled": "true",
+                "params_file": os.path.join(bringup_share, "config", "social_system.yaml"),
+                "turn_cue_enabled": turn_cue_enabled,
+            }.items(),
         )
 
-        # ROS4HRI / dialogue manager
-        actions.append(
-            IncludeLaunchDescription(
-                PythonLaunchDescriptionSource(
-                    ros4hri_adapter_launch
+        # Keep the dialogue adapter off the robot's native TTS action.
+        dialogue = IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(ros4hri_adapter_launch)
+        )
+        if pc_all or model == "tiago" or native_tts != "disabled":
+            # Humble resolves each action service/topic independently.
+            remaps = [
+                SetRemap(
+                    src=f"/tts_engine/tts/_action/{endpoint}",
+                    dst=f"/social_navigation/dialogue_tts/_action/{endpoint}",
                 )
-            )
-        )
+                for endpoint in ("send_goal", "get_result", "cancel_goal", "feedback", "status")
+            ]
+            dialogue = GroupAction(actions=[*remaps, dialogue])
 
 
         actions.append(
@@ -998,6 +1206,7 @@ def _resolve_and_launch(context):
             parameters=[
                 {
                     "voice_id": "pc_user",
+                    "robot_mic_topic": robot_mic,
                     "language": language,
                     "model": "small",
                     "device": "cpu",
@@ -1019,7 +1228,16 @@ def _resolve_and_launch(context):
             ],
         )
 
-        actions.append(pc_asr_node)
+        # PAL Vosk also publishes tracked IDs. Keep this dialogue subscribed
+        # to the validated turn stream instead of alternating between lists.
+        dialogue_nodes = [hri, dialogue, pc_asr_node]
+        if pc_all or model == "tiago":
+            dialogue_nodes.insert(0, SetRemap(
+                src="/humans/voices/tracked", dst="/social_navigation/voices/tracked",
+            ))
+            actions.append(GroupAction(actions=dialogue_nodes))
+        else:
+            actions.extend(dialogue_nodes)
 
     # ---------------------------------------------------------
     # NAVIGATION ROLE
@@ -1051,14 +1269,59 @@ def _resolve_and_launch(context):
     def launch_value(name):
         return LaunchConfiguration(name).perform(context).strip()
 
-    resolved_odom, resolved_scan, original_scan = interfaces.resolve_robot_interfaces(
-        navigation_mode=navigation_mode,
-        odom_topic=launch_value("odom_topic"),
-        scan_topic=launch_value("scan_topic"),
-        nav2_params_file=launch_value("nav2_params_file"),
-        amcl_params_file=launch_value("amcl_params_file"),
-        slam_params_file=launch_value("slam_params_file"),
-    )
+    if navigation_mode == "nav2":
+
+        configuration_report = interfaces.prepare_robot_configuration(
+            params_dir=os.path.join(
+                get_package_share_directory("social_nav2"),
+                "params",
+            ),
+            platform=platform,
+            robot_model=launch_value("robot_model"),
+            controller=controller,
+            calibrated=(
+                enable_locomotion_calibration.strip().lower()
+                == "true"
+            ),
+            nav2_params_file=launch_value("nav2_params_file"),
+            amcl_params_file=launch_value("amcl_params_file"),
+            odom_topic=launch_value("odom_topic"),
+            scan_topic=launch_value("scan_topic"),
+        )
+
+        if (
+            plan.owns("navigation")
+            and configuration_report["status"]
+            != "CONFIGURATION_SELECTED"
+        ):
+
+            raise RuntimeError(
+                "Robot configuration requires preparation: "
+                + str(
+                    configuration_report["required_information"]
+                )
+            )
+
+        selected = configuration_report["configuration"]
+
+        resolved_odom, resolved_scan, original_scan = (
+            selected[key]
+            for key in (
+                "odom_topic",
+                "scan_topic",
+                "original_scan_topic",
+            )
+        )
+
+    else:
+        resolved_odom, resolved_scan, original_scan = interfaces.resolve_robot_interfaces(
+            navigation_mode=navigation_mode,
+            odom_topic=launch_value("odom_topic"),
+            scan_topic=launch_value("scan_topic"),
+            nav2_params_file=launch_value("nav2_params_file"),
+            amcl_params_file=launch_value("amcl_params_file"),
+            slam_params_file=launch_value("slam_params_file"),
+        )
 
     if plan.owns("navigation"):
         navigation_launch = os.path.join(
@@ -1086,10 +1349,13 @@ def _resolve_and_launch(context):
                         enable_navigation_goal_gate
                     ),
                     "platform": platform,
+                    "original_scan_topic": original_scan,
+                    "odom_topic": resolved_odom,
+                    "robot_model": LaunchConfiguration("robot_model"),
                     "nav2_params_file": LaunchConfiguration("nav2_params_file"),
                     "amcl_params_file": LaunchConfiguration("amcl_params_file"),
                     "slam_params_file": LaunchConfiguration("slam_params_file"),
-                    "scan_topic": LaunchConfiguration("scan_topic"),
+                    "scan_topic": resolved_scan,
                     "slam_base_frame": LaunchConfiguration("slam_base_frame"),
                     "slam_odom_frame": LaunchConfiguration("slam_odom_frame"),
                     "slam_map_frame": LaunchConfiguration("slam_map_frame"),
@@ -1307,6 +1573,11 @@ def _resolve_and_launch(context):
                 launch_arguments={
                     "runtime_host": plan.host,
                     "audio_backend": "auto" if platform == "g1" else "aplay",
+                    "native_tts_action": native_tts,
+                    "robot_speaker": speaker,
+                    "robot_speaker_rate": speaker_rate,
+                    "robot_player_node": LaunchConfiguration("robot_player_node"),
+                    "unitree_network_interface": LaunchConfiguration("unitree_network_interface"),
                     "ros_distro": plan.ros_distro,
                 }.items(),
             )
@@ -1332,13 +1603,11 @@ def _resolve_and_launch(context):
     #    | Deployment PC | RGB RViz | Depth RViz |
     #    |---------------|----------|------------|
     #    | `pc_all`      | ingress  | ingress    |
-    #    | `pc_perception`| ingress | ingress    |
-    #    | `robot_perception` | ingress | disabled |
+    #    | `pc_perception`| disabled | disabled  |
+    #    | `robot_perception` | disabled | disabled |
     #    | `robot_all`   | disabled |   disabled |
 
-    # Raw image visualization is disabled by default. When
-    # explicitly enabled, only image streams already available
-    # locally for the selected deployment are used.
+    # Hybrid deployments show only the annotated YOLO image on the PC.
 
     if (
         enable_visualization
@@ -1359,6 +1628,11 @@ def _resolve_and_launch(context):
             launch_arguments={
                 "enable_visualization": "true",
                 "rgb_topic": visualization_rgb_topic,
+                "yolo_image_topic": (
+                    "/yolo/dbg_image" if show_yolo
+                    else "/visualization/raw_images_disabled/yolo"
+                ),
+                "camera_optical_frame": camera["camera_optical_frame"],
                 "aligned_depth_topic": visualization_depth_topic,
                 "enable_ros4hri_visualization": (
                     "true"
@@ -1458,18 +1732,37 @@ def generate_launch_description():
                 "camera_host",
                 default_value="robot",
                 choices=["robot", "pc"],
-                description="Host running the RealSense acquisition driver.",
+                description="Host running the robot camera driver.",
             ),
 
             DeclareLaunchArgument(
+                "native_tts_action", default_value="auto",
+                description="Optional robot tts_msgs/action/TTS endpoint; disabled uses host audio.",
+            ),
+            DeclareLaunchArgument(
+                "robot_mic_topic", default_value="auto",
+                description="Mono S16LE 16 kHz AudioData topic; disabled uses the host microphone.",
+            ),
+            DeclareLaunchArgument(
+                "robot_speaker", default_value="auto",
+                description="pc_all: auto, disabled, unitree or a raw AudioData output topic.",
+            ),
+            DeclareLaunchArgument("robot_speaker_rate", default_value="auto"),
+            DeclareLaunchArgument("robot_player_node", default_value="audio_play"),
+            DeclareLaunchArgument("unitree_network_interface", default_value="eth0"),
+            DeclareLaunchArgument(
+                "camera_config_file", default_value="",
+                description="YAML overrides for the model's camera profile.",
+            ),
+            DeclareLaunchArgument(
                 "camera_transport",
-                default_value="raw",
-                choices=["raw", "compressed"],
+                default_value="auto",
+                choices=["auto", "raw", "compressed"],
                 description=(
-                    "Transport used for remote RGB images. "
+                    "Transport used for remote RGB images. 'auto' uses the camera profile. "
                     "'raw' transports sensor_msgs/Image directly; "
                     "'compressed' uses image_transport compressed transport. "
-                    "Depth remains raw."
+                    "Depth always remains raw."
                 ),
             ),
 
@@ -1526,11 +1819,8 @@ def generate_launch_description():
 
             DeclareLaunchArgument(
                 "enable_raw_image_visualization",
-                default_value="false",
-                description=(
-                    "Allow visualization to consume RGB/depth streams. "
-                    "Disabled by default to avoid accidental network traffic."
-                ),
+                default_value="true",
+                description="Social RViz: YOLO only in hybrid; RGB, depth and YOLO in pc_all.",
             ),
 
             DeclareLaunchArgument(
@@ -1538,6 +1828,27 @@ def generate_launch_description():
                 default_value="g1",
                 choices=["g1", "generic"],
                 description="Select the robot platform for velocity command routing.",
+            ),
+            DeclareLaunchArgument(
+                "review_cmd_vel_topic",
+                default_value="",
+                description=(
+                    "Native motion topic for offline review only."
+                ),
+            ),
+            DeclareLaunchArgument(
+                "robot_model",
+                default_value="",
+                description=(
+                    "Robot model used to resolve platform-specific "
+                    "navigation and localization configurations."
+                ),
+            ),
+            DeclareLaunchArgument(
+                "configuration_review",
+                default_value="false",
+                choices=["true", "false"],
+                description="Inspect configuration without starting nodes.",
             ),
             # Optional sensor overrides. Empty values preserve the settings
             # supplied by the robot YAML or the repository defaults.

@@ -57,7 +57,7 @@
 
   <!-- The plugin is loaded by the Nav2 local costmap. -->
   <exec_depend>
-    g1_social_costmap
+    social_costmap
   </exec_depend>
 
 

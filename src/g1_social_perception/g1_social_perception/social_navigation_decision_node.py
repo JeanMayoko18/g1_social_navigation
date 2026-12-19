@@ -69,14 +69,11 @@ from g1_qos_manager.diagnostics import log_qos_resolution
 from g1_qos_manager.profiles import reliable_qos
 from g1_qos_manager.resolver import resolve_subscription_qos
 
-from g1_social_common.social_navigation_events import (
+from g1_social_common import (
     SOCIAL_EVENT_INTRUSION_CONFIRMED,
     SOCIAL_EVENT_CLEAR,
     SOCIAL_EVENT_OBSERVATION_LOST,
     SOCIAL_EVENT_OBSERVATION_REACQUIRED,
-)
-
-from g1_social_common.social_episode_states import (
     EPISODE_IDLE,
     EPISODE_CONFLICT,
     EPISODE_OBSERVATION_LOST,

@@ -57,6 +57,7 @@
        ================================================================ -->
 
   <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
 
   <!-- ================================================================
        RUNTIME / VISUALIZATION

@@ -1,0 +1,52 @@
+# G1-specific DWB configuration.
+
+controller_server:
+  ros__parameters:
+    global_frame: odom
+    robot_base_frame: base_footprint
+    odom_topic: /odom
+    FollowPath:
+      publish_evaluation: true
+      publish_trajectories: true
+      publish_local_plan: true
+      publish_global_plan: true
+      publish_transformed_plan: true
+      min_vel_x: 0.0
+      max_vel_x: 0.35
+      min_vel_y: 0.0
+      max_vel_y: 0.0
+      min_speed_xy: 0.0
+      max_speed_xy: 0.35
+      min_speed_theta: 0.08
+      max_vel_theta: 0.5
+      acc_lim_x: 0.5
+      decel_lim_x: -0.5
+      acc_lim_y: 0.0
+      decel_lim_y: 0.0
+      acc_lim_theta: 1.0
+      decel_lim_theta: -1.0
+      vx_samples: 15
+      vy_samples: 1
+      vtheta_samples: 15
+      transform_tolerance: 0.2
+      trans_stopped_velocity: 0.02
+      xy_goal_tolerance: 0.25
+      BaseObstacle.scale: 0.2
+      G1MotionFeasibility.class: g1_dwb_critics::MotionFeasibilityCritic
+      G1MotionFeasibility.scale: 1.0
+      G1MotionFeasibility.minimum_effective_linear_speed: 0.11
+      G1MotionFeasibility.linear_zero_threshold: 0.01
+      G1MotionFeasibility.angular_zero_threshold: 0.02
+      G1MotionFeasibility.final_rotation_distance: 0.15
+      G1MotionFeasibility.path_heading_lookahead_distance: 0.3
+      G1MotionFeasibility.large_heading_error: 0.35
+      G1MotionFeasibility.pure_rotation_penalty: 50.0
+      G1MotionFeasibility.necessary_rotation_penalty: 5.0
+      G1MotionFeasibility.curvature_penalty: 10.0
+      G1MotionFeasibility.direction_change_penalty: 20.0
+      G1MotionFeasibility.reject_low_speed_translation: true
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      width: 3
+      height: 3

@@ -155,6 +155,7 @@ def generate_launch_description():
             )
         ),
         launch_arguments={
+            "remote_previews": "false",
             "rgb_topic": rgb_topic,
             "aligned_depth_topic": aligned_depth_topic,
             "person_markers_topic": person_markers_topic,
@@ -172,6 +173,7 @@ def generate_launch_description():
         package="g1_social_perception",
         executable="ros4hri_visualization_adapter",
         name="ros4hri_visualization_adapter",
+        parameters=[{"camera_optical_frame": LaunchConfiguration("camera_optical_frame")}],
         output="screen",
         condition=IfCondition(enable_ros4hri_visualization),
     )
@@ -183,6 +185,9 @@ def generate_launch_description():
                 default_value="true",
             ),
 
+            DeclareLaunchArgument(
+                "camera_optical_frame", default_value="camera_color_optical_frame",
+            ),
             DeclareLaunchArgument(
                 "rgb_topic",
                 default_value=(

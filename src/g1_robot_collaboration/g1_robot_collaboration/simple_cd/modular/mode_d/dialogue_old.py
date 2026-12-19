@@ -146,12 +146,12 @@ import time
 
 from .direction_semantics import interpret_passage_direction
 
-from g1_social_common.collaboration_states import (
+from g1_social_common import (
     STATE_WAITING,
     STATE_WAITING_FOR_HUMAN,
     STATE_WAITING_FOR_CONFIRMATION,
+    get_dialogue_text,
 )
-from g1_social_common.dialogue_texts import get_dialogue_text
 
 
 class ModeDDialogueMixin:

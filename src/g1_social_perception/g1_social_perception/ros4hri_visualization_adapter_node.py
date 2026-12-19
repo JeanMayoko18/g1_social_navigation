@@ -58,6 +58,9 @@ class ROS4HRIVisualizationAdapter(Node):
 
     def __init__(self):
         super().__init__("ros4hri_visualization_adapter")
+        self.camera_optical_frame = self.declare_parameter(
+            "camera_optical_frame", "camera_color_optical_frame"
+        ).value
 
         self.declare_parameter(
             "input_topic",
@@ -224,7 +227,7 @@ class ROS4HRIVisualizationAdapter(Node):
         # The DetectionArray itself has already been transformed to base_footprint,
         # so its frame_id must not be reused for this image-space ROI.
         roi.header.stamp = source_header.stamp
-        roi.header.frame_id = "camera_color_optical_frame"
+        roi.header.frame_id = self.camera_optical_frame
 
         roi.xmin = max(0.0, min(1.0, xmin))
         roi.ymin = max(0.0, min(1.0, ymin))

@@ -328,11 +328,10 @@ def generate_launch_description():
 
         parameters=[{
             "target_frame": "base_footprint",
-
-            "transform_tolerance": 0.05,
-
             "min_height": -0.53,
             "max_height": 0.72,
+
+            "transform_tolerance": 0.05,
 
             "angle_min": -3.141592653589793,
             "angle_max": 3.141592653589793,
@@ -444,8 +443,8 @@ def generate_launch_description():
         remappings=[
             (
                 "cloud_in",
-                "/livox/lidar",
-                #"/navigation_time/lidar_cloud_fresh",
+                #"/livox/lidar",
+                "/navigation_time/lidar_cloud_fresh",
             ),
             (
                 "scan",
