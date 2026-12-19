@@ -246,26 +246,26 @@ Constraints:
 import copy
 import time
 
-from g1_social_common.collaboration_states import (
+# --------------------------------------------------
+# SHARED SOCIAL CONTRACTS
+# --------------------------------------------------
+
+from g1_social_common import (
     STATE_NAVIGATING,
     STATE_STOPPING_FOR_SOCIAL_CONFLICT,
+    REVALIDATABLE_OBSERVATION_REASONS,
+
+    is_active_navigation_state,
+    is_terminal_navigation_state,
+
+    is_valid_trajectory_validation,
+
+    get_dialogue_text,
 )
 
 
 class WatchdogsMixin:
     """Provide shared technical transaction supervision."""
-
-    _REVALIDATABLE_OBSERVATION_REASONS = frozenset({
-        "INVALID_OR_STALE_SOCIAL_OBSERVATION",
-        "NO_SOCIAL_OBSERVATION",
-        "OBSERVATION_EXPIRED_DURING_VALIDATION",
-        "INDIVIDUAL_SNAPSHOT_STALE",
-        "INDIVIDUAL_SNAPSHOT_SOURCE_MISMATCH",
-        "NO_INDIVIDUAL_EPISODE_SNAPSHOT",
-        "INCOMPLETE_SOCIAL_COVERAGE",
-        "UNRESOLVED_UNOBSERVED_PERSON",
-        "UNRESOLVED_PERSON_ZONE_MISSING",
-    })
 
     # --------------------------------------------------
     # WATCH DIRECTIONAL CONSTRAINT
@@ -657,7 +657,17 @@ class WatchdogsMixin:
             return
 
         phase = str(self._nav_phase or "")
-
+        
+        if (
+            self._coordination_enabled
+            and self._episode_mode == "C"
+            and phase == "DIRECT_NAV2_WAIT_STOP"
+        ):
+            state = self._mode_coordination.state
+            if state is not None and state.mode == "N-D":
+                self._dispatch_pending_coordinated_resolution()
+                return
+            
         if phase in {
             "DIRECT_NAV2_WAIT_STOP",
             "DIRECT_NAV2_WAIT_MASK",
@@ -888,17 +898,102 @@ class SupervisionDispatchMixin:
         return self._dispatch_supervision_timer()
 
     # --------------------------------------------------
-    # DISPATCH SUPERVISION TIMER
+    # MODE-C COORDINATION WAIT CONTEXT
+    # --------------------------------------------------
+
+    def _awaiting_mode_c_coordination(self, state, goal_id):
+        """Identify an exact pending N-D to N-C synchronization."""
+
+        # --------------------------------------------------
+        # 1. OPERATIONAL CONTEXT VALIDATION
+        # --------------------------------------------------
+
+        if (
+            not self._coordination_enabled
+            or state is None
+            or state.mode != "N-D"
+            or self._episode_mode != "C"
+            or self._denied_scope
+            or self.dialogue_outcome == "DENY_CONFIRMED"
+            or self.confirmed_human_intent == "DENY_PASSAGE"
+            or getattr(
+                self,
+                "_refusal_transaction",
+                None,
+            ) is not None
+            or self._adaptation is not None
+            or not state.dialogue_request_id
+        ):
+            return False
+
+        # --------------------------------------------------
+        # 2. SUPERVISOR NEGOTIATION CONTEXT
+        # --------------------------------------------------
+
+        context = (
+            state.supervisor_session_id,
+            state.encounter_id,
+            state.revision,
+            state.dialogue_request_id,
+        )
+
+        # --------------------------------------------------
+        # 3. EXACT LOCAL NEGOTIATION OWNERSHIP
+        # --------------------------------------------------
+
+        return getattr(
+            self,
+            "_coordinated_dialogue_entry",
+            None,
+        ) == (
+            goal_id,
+            self._goal_epoch,
+            self._scope,
+            context,
+        )
+    
+    # --------------------------------------------------
+    # WATCH MODE-C RESOLUTION DEADLINE
     # --------------------------------------------------
 
     def _watch_mode_c_resolution_deadline(self, now):
-        """Bound autonomous resolution until navigation execution is confirmed."""
+        """
+        Bound autonomous resolution and pending mode synchronization.
+
+        Preserve one resolution deadline for the same
+        supervisor session, encounter and navigation goal.
+
+        Communication acknowledgement does not authorize
+        navigation execution.
+        """
+
+        # --------------------------------------------------
+        # 1. OPERATIONAL CONTEXT
+        # --------------------------------------------------
+
         state = self._mode_coordination.state
-        goal_id = str(self.active_navigation_goal_id or "").strip()
+
+        goal_id = str(
+            self.active_navigation_goal_id or ""
+        ).strip()
+
+        awaiting_mode_c = (
+            self._awaiting_mode_c_coordination(
+                state,
+                goal_id,
+            )
+        )
+
+        # --------------------------------------------------
+        # 2. RESOLUTION CONTEXT VALIDATION
+        # --------------------------------------------------
 
         if (
             state is None
-            or state.mode != "N-C"
+            or (
+                state.mode != "N-C"
+                and not awaiting_mode_c
+            )
             or not state.encounter_id
             or not goal_id
             or not self._scope
@@ -906,78 +1001,343 @@ class SupervisionDispatchMixin:
         ):
             self._mode_c_wait_key = None
             self._mode_c_wait_deadline = None
+
             return False
 
-        key = (state.supervisor_session_id, state.encounter_id, goal_id)
+        # --------------------------------------------------
+        # 3. RESOLUTION TRANSACTION IDENTITY
+        # --------------------------------------------------
 
-        # The handoff watchdog sets this phase after observing navigation
-        # execution. A release request or a Gate START ACK is insufficient.
+        key = (
+            state.supervisor_session_id,
+            state.encounter_id,
+            goal_id,
+        )
+
+        # --------------------------------------------------
+        # 4. EXISTING EXECUTION COMPLETION
+        # --------------------------------------------------
+
         if (
             self._nav_phase == "DIRECT_NAV2_EXECUTING"
             and self._released
             and self.navigation_active
-            and str(self.navigation_state).strip().upper() == "NAVIGATING"
+            and str(
+                self.navigation_state
+            ).strip().upper() == "NAVIGATING"
         ):
             self._mode_c_wait_key = None
             self._mode_c_wait_deadline = None
+
             return False
+
+        # --------------------------------------------------
+        # 5. TERMINAL STOP OWNERSHIP
+        # --------------------------------------------------
 
         if self.pending_terminal_stop is not None:
             return False
 
+        # --------------------------------------------------
+        # 6. RESOLUTION DEADLINE INITIALIZATION
+        # --------------------------------------------------
+
         if self._mode_c_wait_key != key:
-            # Arm only when the local social episode is bound to this
-            # supervisor encounter. A temporary loss of the binding after
-            # arming must not renew the time budget.
-            if self._current_coordinated_encounter_id() != state.encounter_id:
+
+            # --------------------------------------------------
+            # HRI AND ANNOUNCEMENT COMPLETION
+            # --------------------------------------------------
+
+            if awaiting_mode_c and (
+                self._silence_pending
+                or self._silence_announcement_id
+                or self.pending_speech_decision_id
+                or self.pending_hri_close is not None
+                or getattr(
+                    self,
+                    "_hri_detached_close",
+                    None,
+                ) is not None
+                or self.pending_dialogue_request_id
+                or self.active_interaction_id
+                or self.dialogue_audio_recovery_pending
+            ):
                 return False
 
+            # --------------------------------------------------
+            # COORDINATED ENCOUNTER VALIDATION
+            # --------------------------------------------------
+
+            if (
+                self._current_coordinated_encounter_id()
+                != state.encounter_id
+            ):
+                return False
+
+            # --------------------------------------------------
+            # SHARED RESOLUTION TIME BUDGET
+            # --------------------------------------------------
+
             self._mode_c_wait_key = key
+
             self._mode_c_wait_deadline = (
                 now + self.social_resolution_timeout_sec
             )
+
             self.get_logger().info(
                 "[MODE C] Resolution deadline armed | "
-                f"goal={goal_id} | encounter={state.encounter_id} | "
+                f"goal={goal_id} | "
+                f"encounter={state.encounter_id} | "
                 f"timeout_s={self.social_resolution_timeout_sec}"
             )
+
+        # --------------------------------------------------
+        # 7. RESOLUTION DEADLINE SUPERVISION
+        # --------------------------------------------------
 
         if now < self._mode_c_wait_deadline:
             return False
 
         self.get_logger().warning(
             "[MODE C] Resolution deadline reached | "
-            f"goal={goal_id} | encounter={state.encounter_id} | "
+            f"goal={goal_id} | "
+            f"encounter={state.encounter_id} | "
             f"phase={self._nav_phase}"
         )
+
+        # --------------------------------------------------
+        # 8. OMS-08 SYNCHRONIZATION FAILURE
+        # --------------------------------------------------
+
+        if awaiting_mode_c:
+
+            context = self._coordinated_dialogue_entry[3]
+
+            status = (
+                self._mode_coordination.dialogue_report_status(
+                    context
+                )
+            )
+
+            self.get_logger().error(
+                "[OMS-08] Mode synchronization timeout | "
+                f"context={context} | "
+                f"delivery={status} | "
+                "local=C | supervisor=N-D"
+            )
+
+        # --------------------------------------------------
+        # 9. EXISTING TERMINAL STOP REQUEST
+        # --------------------------------------------------
+
         self._request_terminal_stop(
             reason="MODE_C_RESOLUTION_TIMEOUT"
         )
+
         return True
 
+        # --------------------------------------------------
+    # TERMINAL CLEANUP STATUS
+    # --------------------------------------------------
+
+    def _terminal_cleanup_status(self):
+        """Summarize captured evidence without changing transaction ownership."""
+
+        cleanup = self._terminal_cleanup
+
+        if cleanup is None:
+            return None
+
+        # --------------------------------------------------
+        # 1. HRI CLOSURE EVIDENCE
+        # --------------------------------------------------
+
+        known = {
+            key
+            for key in (
+                cleanup.get("hri_pending_key"),
+                cleanup.get("hri_detached_key"),
+            )
+            if key is not None
+        }
+
+        closed = cleanup.get("hri_closed_keys", set())
+
+        interaction_id, request_id = cleanup["hri_turn_key"]
+
+        if request_id and not interaction_id:
+            hri = "IDENTITY_UNCONFIRMED"
+
+        elif request_id and not any(
+            key[1:] == (interaction_id, request_id)
+            for key in known
+        ):
+            hri = "CLOSE_NOT_TRACKED"
+
+        elif known - closed:
+            hri = "PENDING"
+
+        elif known:
+            hri = "CONFIRMED"
+
+        else:
+            hri = "NOT_CAPTURED"
+
+        # --------------------------------------------------
+        # 2. DIRECTIONAL REVOCATION EVIDENCE
+        # --------------------------------------------------
+
+        direction = cleanup.get("directional_key")
+
+        if direction is None:
+            directional = "NOT_CAPTURED"
+
+        elif cleanup.get("directional_revoked_key") == direction:
+            directional = "CONFIRMED"
+
+        else:
+            directional = "PENDING"
+
+        # --------------------------------------------------
+        # 3. TERMINAL CLEANUP SUMMARY
+        # --------------------------------------------------
+
+        return {
+            "goal_key": cleanup["goal_key"],
+            "public": (
+                "CONFIRMED"
+                if cleanup.get("public_terminal_seen") is True
+                else "PENDING"
+            ),
+            "hri": hri,
+            "directional": directional,
+        }
+
+      # --------------------------------------------------
+    # TERMINAL CLEANUP REPORT
+    # --------------------------------------------------
+
+    def _build_terminal_cleanup_report(self, query):
+        """Build a diagnostic report for the exact captured terminal goal."""
+
+        fields = (
+            "gate_session",
+            "goal_id",
+            "query_id",
+        )
+
+        # --------------------------------------------------
+        # 1. QUERY IDENTITY VALIDATION
+        # --------------------------------------------------
+
+        if not isinstance(query, dict) or not all(
+            isinstance(query.get(field), str)
+            and bool(query[field])
+            and query[field] == query[field].strip()
+            for field in fields
+        ):
+            return None
+
+        # --------------------------------------------------
+        # 2. TERMINAL CONTEXT OWNERSHIP
+        # --------------------------------------------------
+
+        status = self._terminal_cleanup_status()
+
+        if status is None:
+            return None
+
+        goal_id, epoch = status["goal_key"]
+
+        if (
+            goal_id != query["goal_id"]
+            or type(epoch) is not int
+            or epoch <= 0
+        ):
+            return None
+
+        # --------------------------------------------------
+        # 3. DIAGNOSTIC REPORT CONSTRUCTION
+        # --------------------------------------------------
+
+        return {
+            "gate_session": query["gate_session"],
+            "goal_id": goal_id,
+            "query_id": query["query_id"],
+            "manager_epoch": epoch,
+            "public": status["public"],
+            "hri": status["hri"],
+            "directional": status["directional"],
+        }
+      
+    # --------------------------------------------------
+    # DISPATCH SUPERVISION TIMER
+    # --------------------------------------------------
     def _dispatch_supervision_timer(self):
-        """Supervise deadlines and reconsider the initial route on each tick."""
+        """Dispatch existing supervision policies by priority."""
+
         now = time.monotonic()
 
+        # --------------------------------------------------
+        # 1. TERMINAL STOP SUPERVISION
+        # --------------------------------------------------
+
         pending = self.pending_terminal_stop
-        if (
-            pending is not None
-            and pending.get("reason") == "MODE_C_RESOLUTION_TIMEOUT"
-        ):
-            self._evaluate_stop_barrier()
-            self._watch_hri_close(now)
+
+        if pending is not None:
             self._watch_terminal_stop(now)
+            self._evaluate_stop_barrier()
+            self._watch_terminal_hri_cleanup(now)
             return
+
+        # --------------------------------------------------
+        # 2. POST-TERMINAL HRI CLEANUP
+        # --------------------------------------------------
+
+        if (
+            self._terminal_cleanup is not None
+            and not self.active_navigation_goal_id
+        ):
+            status = self._terminal_cleanup_status()
+
+            if status["hri"] in {
+                "PENDING",
+                "CLOSE_NOT_TRACKED",
+                "IDENTITY_UNCONFIRMED",
+            }:
+                self._watch_terminal_hri_cleanup(now)
+                return
+
+        # --------------------------------------------------
+        # 3. MODE-D WAIT SUPERVISION
+        # --------------------------------------------------
 
         if self._watch_mode_d_wait_180(now):
             return
 
+        # --------------------------------------------------
+        # 4. REFUSAL TRANSACTION SUPERVISION
+        # --------------------------------------------------
+
         if self._watch_refusal_transaction(now):
             return
+
+        # --------------------------------------------------
+        # 5. MODE-C RESOLUTION AND COORDINATION
+        # --------------------------------------------------
 
         if self._watch_mode_c_resolution_deadline(now):
             return
 
+        # --------------------------------------------------
+        # 6. INITIAL ROUTE RECONSIDERATION
+        # --------------------------------------------------
+
         self._consider_initial_path_resume()
+
+        # --------------------------------------------------
+        # 7. EXISTING NAVIGATION SUPERVISION
+        # --------------------------------------------------
+
         return self._on_timer()
     

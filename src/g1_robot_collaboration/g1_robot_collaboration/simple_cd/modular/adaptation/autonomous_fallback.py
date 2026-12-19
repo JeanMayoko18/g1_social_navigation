@@ -214,12 +214,436 @@ Constraints:
 
 import time
 import uuid
+from g1_social_common import (
+    HRI_CLOSURE_PENDING,
+    HRI_CLOSURE_CLOSED,
+    HRI_CLOSURE_UNCONFIRMED,
+    HRI_CLOSURE_NOT_OPENED,
+    valid_fallback_closure,
+)
 
 
 class AutonomousFallbackMixin:
-    """Preserve autonomous fallback mechanisms."""
+    """Preserve autonomous fallback mechanisms and OMS-08 reporting."""
 
+    # --------------------------------------------------
+    # OMS-08 — PRESERVE FALLBACK TRANSACTION
+    # --------------------------------------------------
 
+    def _detach_fallback_hri_turn(
+        self,
+        reason,
+        *,
+        not_opened_entry=None,
+    ):
+        """Preserve exact fallback ownership and HRI closure evidence."""
+
+        # --------------------------------------------------
+        # 1. FALLBACK CONTEXT
+        # --------------------------------------------------
+
+        self._oms08_fallback_report = None
+
+        entry = getattr(
+            self,
+            "_coordinated_dialogue_entry",
+            None,
+        )
+
+        technical = (
+            self._hri_fallback_cause
+            == "HRI_TECHNICAL_FAILURE"
+        )
+
+        timeout = reason == "NO_HUMAN_RESPONSE"
+
+        misunderstanding = (
+            reason == "UNUSABLE_HUMAN_RESPONSE"
+        )
+
+        requires_current_turn = (
+            timeout or misunderstanding
+        )
+
+        turn = (
+            self.active_interaction_id,
+            self.pending_dialogue_request_id,
+        )
+
+        # --------------------------------------------------
+        # 2. TERMINAL OUTCOME CLASSIFICATION
+        # --------------------------------------------------
+
+        if technical:
+
+            terminal_outcome = "TECHNICAL_FAILURE"
+
+        elif timeout:
+
+            terminal_outcome = "TIMEOUT"
+
+        elif misunderstanding:
+
+            terminal_outcome = (
+                "CANCELLED_BECAUSE_OF_MISUNDERSTANDING"
+            )
+
+        else:
+
+            terminal_outcome = None
+
+        # --------------------------------------------------
+        # 3. REPORT ELIGIBILITY
+        # --------------------------------------------------
+
+        eligible = (
+            self._coordination_enabled
+            and self._episode_mode == "D"
+            and entry is not None
+            and entry[:3] == (
+                self.active_navigation_goal_id,
+                self._goal_epoch,
+                self._scope,
+            )
+            and entry[3] is not None
+            and entry[3] == (
+                self._mode_coordination
+                .dialogue_completion_context()
+            )
+            and (
+                technical
+                or (
+                    requires_current_turn
+                    and all(turn)
+                    and self.pending_dialogue_scope
+                        == self._scope
+                    and self.pending_hri_close is None
+                    and getattr(
+                        self,
+                        "_hri_detached_close",
+                        None,
+                    ) is None
+                    and not self.dialogue_audio_recovery_pending
+                )
+            )
+        )
+
+        # --------------------------------------------------
+        # 4. EXPLICIT HRI NON-OPENING EVIDENCE
+        # --------------------------------------------------
+
+        not_opened = (
+            eligible
+            and technical
+            and reason == "INITIAL_SPEECH_UNAVAILABLE"
+            and not_opened_entry is not None
+            and not_opened_entry == entry
+            and not any(turn)
+            and self.pending_dialogue_scope is None
+            and self.pending_hri_close is None
+            and getattr(
+                self,
+                "_hri_detached_close",
+                None,
+            ) is None
+            and not self.dialogue_audio_recovery_pending
+        )
+
+        # --------------------------------------------------
+        # 5. EXISTING HRI DETACHMENT
+        # --------------------------------------------------
+
+        self._detach_hri_turn()
+
+        if not eligible:
+            return
+
+        # --------------------------------------------------
+        # 6. DETACHED CLOSURE IDENTIFICATION
+        # --------------------------------------------------
+
+        detached = getattr(
+            self,
+            "_hri_detached_close",
+            None,
+        )
+
+        close_key = None
+
+        if detached is not None:
+
+            close_key = tuple(
+                detached.get(key)
+                for key in (
+                    "close_id",
+                    "interaction_id",
+                    "request_id",
+                )
+            )
+
+            if (
+                not all(close_key)
+                or detached.get(
+                    "_oms08_dialogue_entry"
+                ) != entry
+                or (
+                    any(turn)
+                    and close_key[1:] != turn
+                )
+            ):
+                return
+
+        # --------------------------------------------------
+        # 7. HRI CLOSURE CLASSIFICATION
+        # --------------------------------------------------
+
+        if close_key is not None:
+
+            closure = HRI_CLOSURE_PENDING
+
+        elif not_opened:
+
+            closure = HRI_CLOSURE_NOT_OPENED
+
+        else:
+
+            closure = HRI_CLOSURE_UNCONFIRMED
+
+        # --------------------------------------------------
+        # 8. TERMINAL REPORT TRANSACTION
+        # --------------------------------------------------
+
+        self._oms08_fallback_report = {
+            "entry": entry,
+            "reason": reason,
+            "cause": self._hri_fallback_cause,
+            "outcome": (
+                "TECHNICAL_FAILURE"
+                if close_key is None
+                else terminal_outcome
+            ),
+            "close_key": close_key,
+            "closure": closure,
+        }
+    
+    # --------------------------------------------------
+    # OMS-08 — CONFIRM FALLBACK HRI CLOSURE
+    # --------------------------------------------------
+
+    def _confirm_fallback_hri_closed(self, detached):
+        """Record confirmed closure for the exact negotiation owner."""
+
+        # --------------------------------------------------
+        # 1. REPORT CONTEXT VALIDATION
+        # --------------------------------------------------
+
+        report = self._oms08_fallback_report
+
+        if (
+            report is None
+            or report["closure"] != HRI_CLOSURE_PENDING
+        ):
+            return
+
+        # --------------------------------------------------
+        # 2. CLOSURE IDENTITY VALIDATION
+        # --------------------------------------------------
+
+        close_key = tuple(
+            detached.get(key)
+            for key in (
+                "close_id",
+                "interaction_id",
+                "request_id",
+            )
+        )
+
+        # --------------------------------------------------
+        # 3. NEGOTIATION OWNERSHIP VALIDATION
+        # --------------------------------------------------
+
+        if (
+            close_key == report["close_key"]
+            and detached.get("_oms08_dialogue_entry")
+                == report["entry"]
+        ):
+            report["closure"] = HRI_CLOSURE_CLOSED
+
+    # --------------------------------------------------
+    # OMS-08 — RECORD FALLBACK HRI CLOSURE FAILURE
+    # --------------------------------------------------
+
+    def _record_fallback_hri_close_failure(self, detached):
+        """Record closure failure for the exact negotiation owner."""
+
+        # --------------------------------------------------
+        # 1. REPORT CONTEXT VALIDATION
+        # --------------------------------------------------
+
+        report = self._oms08_fallback_report
+
+        if (
+            report is None
+            or report["closure"] != HRI_CLOSURE_PENDING
+        ):
+            return
+
+        # --------------------------------------------------
+        # 2. CLOSURE IDENTITY VALIDATION
+        # --------------------------------------------------
+
+        close_key = tuple(
+            detached.get(key)
+            for key in (
+                "close_id",
+                "interaction_id",
+                "request_id",
+            )
+        )
+
+        # --------------------------------------------------
+        # 3. NEGOTIATION OWNERSHIP VALIDATION
+        # --------------------------------------------------
+
+        if (
+            close_key == report["close_key"]
+            and detached.get("_oms08_dialogue_entry")
+                == report["entry"]
+        ):
+            report["closure"] = HRI_CLOSURE_UNCONFIRMED
+            report["outcome"] = "TECHNICAL_FAILURE"
+
+    # --------------------------------------------------
+    # OMS-08 — REPORT TERMINAL HRI FALLBACK
+    # --------------------------------------------------
+
+    def _report_terminal_hri_fallback(self):
+        """Report terminal fallback through the shared OMS-08 client."""
+
+        # --------------------------------------------------
+        # 1. REPORT AVAILABILITY
+        # --------------------------------------------------
+
+        report = self._oms08_fallback_report
+
+        if (
+            not self._coordination_enabled
+            or report is None
+        ):
+            return False
+
+        outcome = report["outcome"]
+        closure = report["closure"]
+
+        # --------------------------------------------------
+        # 2. SHARED TERMINAL CLOSURE VALIDATION
+        # --------------------------------------------------
+
+        if not valid_fallback_closure(outcome, closure):
+            return False
+
+        # --------------------------------------------------
+        # 3. NEGOTIATION CONTEXT
+        # --------------------------------------------------
+
+        entry = report["entry"]
+
+        goal_id, goal_epoch, scope, context = entry
+
+        if (
+            entry != self._coordinated_dialogue_entry
+            or (
+                goal_id,
+                goal_epoch,
+                scope,
+            ) != (
+                self.active_navigation_goal_id,
+                self._goal_epoch,
+                self._scope,
+            )
+            or context != (
+                self._mode_coordination.dialogue_completion_context()
+            )
+        ):
+            return False
+
+        # --------------------------------------------------
+        # 4. EXPECTED LOCAL DIALOGUE OUTCOME
+        # --------------------------------------------------
+
+        expected_outcome = {
+            "HRI_TECHNICAL_FAILURE":
+                "HRI_TECHNICAL_FAILURE",
+
+            "NO_USABLE_HUMAN_RESPONSE":
+                "NO_RESPONSE",
+
+            "HUMAN_RESPONSE_UNCLEAR":
+                "NOT_UNDERSTOOD",
+
+        }.get(report["cause"])
+
+        # --------------------------------------------------
+        # 5. AUTONOMOUS FALLBACK CONTEXT
+        # --------------------------------------------------
+
+        if (
+            expected_outcome is None
+            or not self._hri_nav_fallback_active
+            or self._hri_fallback_goal != goal_id
+            or self._hri_fallback_scope != scope
+            or self._hri_fallback_reason != report["reason"]
+            or self._hri_fallback_cause != report["cause"]
+            or self.dialogue_outcome != expected_outcome
+            or self.confirmed_human_intent != "UNKNOWN"
+            or self._episode_mode != "C"
+        ):
+            return False
+
+        # --------------------------------------------------
+        # 6. SOCIAL RESOLUTION PROTECTION
+        # --------------------------------------------------
+
+        if (
+            self._denied_scope
+            or getattr(
+                self,
+                "_refusal_transaction",
+                None,
+            ) is not None
+            or self._released
+            or self.pending_terminal_stop is not None
+        ):
+            return False
+
+        # --------------------------------------------------
+        # 7. HRI TRANSACTION PROTECTION
+        # --------------------------------------------------
+
+        if (
+            self.pending_hri_close is not None
+            or getattr(
+                self,
+                "_hri_detached_close",
+                None,
+            ) is not None
+            or self.pending_dialogue_request_id
+            or self.active_interaction_id
+            or self.dialogue_audio_recovery_pending
+        ):
+            return False
+
+        # --------------------------------------------------
+        # 8. CENTRALIZED OMS-08 PUBLICATION
+        # --------------------------------------------------
+
+        return self._mode_coordination.publish_dialogue_finished(
+            context=context,
+            outcome=outcome,
+            dialogue_still_required=False,
+            resolution_mode="C",
+        )
+    
     # --------------------------------------------------
     # BEGIN AUTONOMOUS READAPTATION ANNOUNCEMENT
     # --------------------------------------------------
@@ -227,22 +651,33 @@ class AutonomousFallbackMixin:
     def _begin_autonomous_readaptation_announcement(
         self,
         reason,
+        *,
+        not_opened_entry=None,
     ):
         """
         Start announced Mode-C recovery.
 
-        Silence and technical HRI failure use the same
-        autonomous recovery, with different messages.
+        Preserve the distinction between human silence,
+        misunderstanding and technical HRI failure.
 
-        An explicit human NO remains a refusal and
-        cannot enter this fallback.
+        Explicit refusal and confirmed permission retain
+        their existing resolution ownership.
 
-        Navigation remains subject to the ordinary
-        stop, HRI closure, mask revocation and Gate checks.
+        Navigation remains subject to independent
+        execution admission conditions.
         """
+
+        # --------------------------------------------------
+        # 1. FALLBACK REASON NORMALIZATION
+        # --------------------------------------------------
+
         reason = str(
             reason or "HRI_UNAVAILABLE"
         ).strip().upper()
+
+        # --------------------------------------------------
+        # 2. SOCIAL CONTEXT VALIDATION
+        # --------------------------------------------------
 
         if (
             not self._scope
@@ -252,6 +687,10 @@ class AutonomousFallbackMixin:
         ):
             return False
 
+        # --------------------------------------------------
+        # 3. HUMAN DECISION PROTECTION
+        # --------------------------------------------------
+
         if (
             self._denied_scope
             or self.dialogue_outcome == "DENY_CONFIRMED"
@@ -259,10 +698,12 @@ class AutonomousFallbackMixin:
         ):
             return False
 
-        # A valid human permission belongs to its own
-        # navigation handoff, not to autonomous fallback.
         if self.dialogue_outcome == "ALLOW_CONFIRMED":
             return False
+
+        # --------------------------------------------------
+        # 4. EXISTING FALLBACK TRANSACTION PROTECTION
+        # --------------------------------------------------
 
         if getattr(
             self,
@@ -270,6 +711,10 @@ class AutonomousFallbackMixin:
             False,
         ):
             return False
+
+        # --------------------------------------------------
+        # 5. FALLBACK CAUSE CLASSIFICATION
+        # --------------------------------------------------
 
         technical_reasons = {
             "INITIAL_SPEECH_UNAVAILABLE",
@@ -297,13 +742,18 @@ class AutonomousFallbackMixin:
         else:
             cause = "HRI_UNRESOLVED"
 
-        # Reserve the exact recovery transaction.
+        # --------------------------------------------------
+        # 6. FALLBACK TRANSACTION RESERVATION
+        # --------------------------------------------------
+
         self._hri_nav_fallback_active = True
         self._hri_fallback_reason = reason
         self._hri_fallback_cause = cause
+
         self._hri_fallback_goal = (
             self.active_navigation_goal_id
         )
+
         self._hri_fallback_scope = self._scope
 
         self.get_logger().warning(
@@ -314,7 +764,10 @@ class AutonomousFallbackMixin:
             "navigation_authorized=False"
         )
 
-        # Clear unconfirmed human permission.
+        # --------------------------------------------------
+        # 7. LOCAL DIALOGUE OUTCOME
+        # --------------------------------------------------
+
         if cause == "HUMAN_RESPONSE_UNCLEAR":
             self.dialogue_outcome = "NOT_UNDERSTOOD"
 
@@ -324,9 +777,17 @@ class AutonomousFallbackMixin:
         else:
             self.dialogue_outcome = "NO_RESPONSE"
 
+        # --------------------------------------------------
+        # 8. UNCONFIRMED HUMAN PERMISSION RELEASE
+        # --------------------------------------------------
+
         self.confirmed_human_intent = "UNKNOWN"
         self.confirmed_human_direction = "NONE"
         self.authorized_episode_key = None
+
+        # --------------------------------------------------
+        # 9. DIRECTIONAL TRANSACTION RELEASE
+        # --------------------------------------------------
 
         self._direction_semantic_ready = False
         self._directional_next_stage = None
@@ -338,18 +799,27 @@ class AutonomousFallbackMixin:
 
         self._clear_pending_human_preference()
 
-        # Preserve the existing HRI closure protocol.
-        self._detach_hri_turn()
+        # --------------------------------------------------
+        # 10. HRI DETACHMENT AND OMS-08 CONTEXT PRESERVATION
+        # --------------------------------------------------
 
-        # Select autonomous social navigation without
-        # changing the launch-wide interaction parameter.
+        self._detach_fallback_hri_turn(
+            reason,
+            not_opened_entry=not_opened_entry,
+        )
+        # --------------------------------------------------
+        # 11. LOCAL AUTONOMOUS RESOLUTION MODE
+        # --------------------------------------------------
+
+        # Preserve the launch-wide interaction configuration.
         self._episode_mode = "C"
         self._direction = "NONE"
 
-        self._silence_announcement_fault = False
+        # --------------------------------------------------
+        # 12. READAPTATION ANNOUNCEMENT PREPARATION
+        # --------------------------------------------------
 
-        # The announcement is required for BOTH human
-        # silence and technical failure.
+        self._silence_announcement_fault = False
         self._silence_pending = True
 
         self.get_logger().info(
@@ -358,8 +828,10 @@ class AutonomousFallbackMixin:
             "next=MODE_C_AFTER_ANNOUNCEMENT"
         )
 
-        # If the old HRI turn is still closing,
-        # _try_silence_announcement() will defer.
+        # --------------------------------------------------
+        # 13. ANNOUNCEMENT DISPATCH
+        # --------------------------------------------------
+
         self._try_silence_announcement()
 
         return True
@@ -369,7 +841,8 @@ class AutonomousFallbackMixin:
     # --------------------------------------------------
 
     def _freeze_after_audio_fault(self, reason):
-        """Escalate an HRI audio failure through the existing fallback."""
+        """Escalate an audio failure through the existing fallback."""
+
         self.get_logger().warning(
             "[HRI AUDIO] Unavailable | "
             f"reason={reason} | fallback=REPLAN"
@@ -387,16 +860,25 @@ class AutonomousFallbackMixin:
         """
         Announce the exact autonomous recovery cause.
 
-        Only the wording differs between human silence
-        and technical HRI failure.
+        Preserve the distinction between silence,
+        misunderstanding and technical failure.
 
         Never publish a second announcement for the same
         recovery transaction.
         """
+
         from g1_social_msgs.msg import ExplanationText
+
+        # --------------------------------------------------
+        # 1. ANNOUNCEMENT AVAILABILITY
+        # --------------------------------------------------
 
         if not self._silence_pending:
             return False
+
+        # --------------------------------------------------
+        # 2. SOCIAL CONTEXT VALIDATION
+        # --------------------------------------------------
 
         if (
             not self._scope
@@ -407,12 +889,20 @@ class AutonomousFallbackMixin:
             self._silence_pending = False
             return False
 
+        # --------------------------------------------------
+        # 3. HUMAN REFUSAL PROTECTION
+        # --------------------------------------------------
+
         if (
             self.dialogue_outcome == "DENY_CONFIRMED"
             or self.confirmed_human_intent == "DENY_PASSAGE"
         ):
             self._silence_pending = False
             return False
+
+        # --------------------------------------------------
+        # 4. FALLBACK TRANSACTION VALIDATION
+        # --------------------------------------------------
 
         if (
             self._hri_fallback_goal
@@ -422,7 +912,10 @@ class AutonomousFallbackMixin:
             self._silence_pending = False
             return False
 
-        # Never overlap the previous HRI speech/turn.
+        # --------------------------------------------------
+        # 5. HRI TRANSACTION PROTECTION
+        # --------------------------------------------------
+
         if getattr(
             self,
             "_hri_detached_close",
@@ -433,12 +926,20 @@ class AutonomousFallbackMixin:
         if self._silence_announcement_id:
             return False
 
+        # --------------------------------------------------
+        # 6. ANNOUNCEMENT LANGUAGE
+        # --------------------------------------------------
+
         language = str(
             self.language or "en"
         ).strip().lower()[:2]
 
         if language not in {"fr", "en", "es"}:
             language = "en"
+
+        # --------------------------------------------------
+        # 7. FALLBACK REASON AND CAUSE
+        # --------------------------------------------------
 
         reason = str(
             self._hri_fallback_reason or ""
@@ -447,6 +948,10 @@ class AutonomousFallbackMixin:
         cause = str(
             self._hri_fallback_cause or ""
         ).strip().upper()
+
+        # --------------------------------------------------
+        # 8. TECHNICAL FAILURE ANNOUNCEMENT
+        # --------------------------------------------------
 
         if cause == "HRI_TECHNICAL_FAILURE":
             texts = {
@@ -468,6 +973,10 @@ class AutonomousFallbackMixin:
                     "manteniendo las distancias de seguridad."
                 ),
             }
+
+        # --------------------------------------------------
+        # 9. HUMAN SILENCE ANNOUNCEMENT
+        # --------------------------------------------------
 
         elif reason == "NO_HUMAN_RESPONSE":
             texts = {
@@ -491,6 +1000,10 @@ class AutonomousFallbackMixin:
                 ),
             }
 
+        # --------------------------------------------------
+        # 10. HUMAN RESPONSE MISUNDERSTANDING
+        # --------------------------------------------------
+
         elif reason == "UNUSABLE_HUMAN_RESPONSE":
             texts = {
                 "fr": (
@@ -510,6 +1023,10 @@ class AutonomousFallbackMixin:
                     "las distancias de seguridad."
                 ),
             }
+
+        # --------------------------------------------------
+        # 11. UNRESOLVED DIALOGUE ANNOUNCEMENT
+        # --------------------------------------------------
 
         else:
             texts = {
@@ -531,9 +1048,17 @@ class AutonomousFallbackMixin:
                 ),
             }
 
+        # --------------------------------------------------
+        # 12. ANNOUNCEMENT IDENTIFICATION
+        # --------------------------------------------------
+
         decision_id = (
             f"HRI_AUTONOMOUS_RESUME_{uuid.uuid4().hex}"
         )
+
+        # --------------------------------------------------
+        # 13. EXPLANATION MESSAGE CONSTRUCTION
+        # --------------------------------------------------
 
         message = ExplanationText()
 
@@ -556,21 +1081,31 @@ class AutonomousFallbackMixin:
         message.speech_kind = "DIALOGUE"
 
         message.context_stamp = message.header.stamp
+
         message.navigation_goal_id = (
             self.active_navigation_goal_id
         )
+
         message.navigation_state = self.navigation_state
         message.navigation_active = False
         message.social_conflict_active = True
 
-        # Reserve speech ownership before publication.
+        # --------------------------------------------------
+        # 14. SPEECH TRANSACTION RESERVATION
+        # --------------------------------------------------
+
         self._silence_announcement_id = decision_id
+
         self._silence_announcement_started_at = (
             time.monotonic()
         )
 
         self._silence_announcement_fault = False
         self._silence_pending = False
+
+        # --------------------------------------------------
+        # 15. ANNOUNCEMENT PUBLICATION
+        # --------------------------------------------------
 
         try:
             self.directional_announcement_pub.publish(
@@ -586,7 +1121,12 @@ class AutonomousFallbackMixin:
 
             self._silence_announcement_fault = True
             self._complete_silence_announcement()
+
             return False
+
+        # --------------------------------------------------
+        # 16. ANNOUNCEMENT PUBLICATION STATUS
+        # --------------------------------------------------
 
         self.get_logger().info(
             "[HRI ANNOUNCEMENT] Published | "
@@ -605,17 +1145,29 @@ class AutonomousFallbackMixin:
 
     def _complete_silence_announcement(self):
         """
-        Continue Mode C after the announcement has ended,
-        or when its audio transaction cannot complete.
+        Complete the existing autonomous fallback announcement.
+
+        Report the terminal negotiation outcome without
+        changing the existing navigation authorization policy.
         """
+
+        # --------------------------------------------------
+        # 1. ANNOUNCEMENT TRANSACTION RELEASE
+        # --------------------------------------------------
+
         announcement_id = self._silence_announcement_id
 
         self._silence_announcement_id = ""
         self._silence_announcement_started_at = None
         self._silence_pending = False
 
+        # --------------------------------------------------
+        # 2. CURRENT RECOVERY CONTEXT
+        # --------------------------------------------------
+
         if (
-            self._hri_fallback_goal != self.active_navigation_goal_id
+            self._hri_fallback_goal
+                != self.active_navigation_goal_id
             or self._hri_fallback_scope != self._scope
             or self._released
             or self._denied_scope
@@ -623,12 +1175,27 @@ class AutonomousFallbackMixin:
         ):
             return
 
+        # --------------------------------------------------
+        # 3. ANNOUNCEMENT COMPLETION
+        # --------------------------------------------------
+
         self.get_logger().info(
             "[HRI FALLBACK] Mode-C announcement ended | "
             f"announcement={announcement_id} | "
             f"audio_fault={self._silence_announcement_fault} | "
             "next=AUTONOMOUS_ROUTE_SEARCH"
         )
+
+        # --------------------------------------------------
+        # 4. OMS-08 TERMINAL FALLBACK REPORT
+        # --------------------------------------------------
+
+        if announcement_id:
+            self._report_terminal_hri_fallback()
+
+        # --------------------------------------------------
+        # 5. EXISTING AUTONOMOUS RESOLUTION
+        # --------------------------------------------------
 
         self._release_navigation("NONE")
 
@@ -638,15 +1205,31 @@ class AutonomousFallbackMixin:
 
     def _use_unconstrained_nav2(self, reason):
         """Select autonomous routing while retaining confirmed preference."""
+
+        # --------------------------------------------------
+        # 1. OPTIONAL DIRECTIONAL MASK REVOCATION
+        # --------------------------------------------------
+
         self._revoke_optional_directional_mask(reason)
 
-        # Effective routing and remembered human preference are distinct.
+        # --------------------------------------------------
+        # 2. EFFECTIVE AUTONOMOUS ROUTING
+        # --------------------------------------------------
+
         self._direction = "NONE"
         self._episode_mode = "C"
         self._directional_retry_pending = False
 
+        # --------------------------------------------------
+        # 3. NAVIGATION PHASE ADAPTATION
+        # --------------------------------------------------
+
         if self._nav_phase == "DIRECT_NAV2_WAIT_MASK":
             self._nav_phase = "DIRECT_NAV2_WAIT_STOP"
+
+        # --------------------------------------------------
+        # 4. ROUTING STATUS
+        # --------------------------------------------------
 
         self.get_logger().warning(
             "[DIRECT NAV2] Optional direction unavailable | "
@@ -657,11 +1240,9 @@ class AutonomousFallbackMixin:
         )
 
         return True
-
-
+    
 class ProtectedAutonomousFallbackMixin:
     """Preserve protected fallback overrides."""
-
 
     # --------------------------------------------------
     # USE UNCONSTRAINED NAV2
@@ -669,8 +1250,17 @@ class ProtectedAutonomousFallbackMixin:
 
     def _use_unconstrained_nav2(self, reason):
         """Never silently turn a confirmed D into C."""
+
+        # --------------------------------------------------
+        # 1. PROTECTED DIRECTIONAL RESOLUTION
+        # --------------------------------------------------
+
         if self._episode_mode == "D":
             return self._drive_directional_attempts(reason)
+
+        # --------------------------------------------------
+        # 2. EXISTING AUTONOMOUS FALLBACK
+        # --------------------------------------------------
 
         return super()._use_unconstrained_nav2(reason)
 
@@ -680,11 +1270,20 @@ class ProtectedAutonomousFallbackMixin:
 
     def _release_navigation(self, direction):
         """Apply the resolved adaptation policy to the same social scope."""
+
+        # --------------------------------------------------
+        # 1. ACTIVE ADAPTATION PROTECTION
+        # --------------------------------------------------
+
         if (
             self._adaptation_enabled
             and self._adaptation is not None
         ):
             return False
+
+        # --------------------------------------------------
+        # 2. AUTONOMOUS ADAPTATION CONTEXT
+        # --------------------------------------------------
 
         if (
             self._adaptation_enabled
@@ -694,7 +1293,10 @@ class ProtectedAutonomousFallbackMixin:
             self._episode_mode = "C"
             self._hri_nav_fallback_active = True
 
-            # Autonomous recovery must not reuse directional consent.
+            # --------------------------------------------------
+            # AUTONOMOUS PERMISSION CONTEXT
+            # --------------------------------------------------
+
             self.confirmed_human_direction = "NONE"
             self.confirmed_human_intent = "UNKNOWN"
             self.dialogue_outcome = "AUTONOMOUS_ADAPTATION"
@@ -703,4 +1305,10 @@ class ProtectedAutonomousFallbackMixin:
 
             direction = "NONE"
 
+        # --------------------------------------------------
+        # 3. PROTECTED NAVIGATION RELEASE
+        # --------------------------------------------------
+
         return super()._release_navigation(direction)
+
+    

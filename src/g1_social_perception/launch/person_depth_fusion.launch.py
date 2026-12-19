@@ -18,7 +18,7 @@ Optional:
 No acquisition, YOLO bringup, Nav2 or social decision
 process is started here.
 """
-from g1_social_common.dialogue_texts import DEFAULT_DIALOGUE_LANGUAGE, supported_languages
+from g1_social_common import DEFAULT_DIALOGUE_LANGUAGE, supported_languages
 
 import os
 
@@ -89,6 +89,9 @@ def generate_launch_description():
             description="Identity authority: YOLO tracking or legacy multimodal.",
         ),
 
+        DeclareLaunchArgument(
+            "camera_optical_frame", default_value="camera_color_optical_frame",
+        ),
         DeclareLaunchArgument(
             "rgb_topic",
             default_value="/perception/transport/color",
@@ -172,6 +175,7 @@ def generate_launch_description():
 
                     "depth_topic":
                         LaunchConfiguration("depth_topic"),
+                    "camera_optical_frame": LaunchConfiguration("camera_optical_frame"),
 
                     "camera_info_topic":
                         LaunchConfiguration("camera_info_topic"),

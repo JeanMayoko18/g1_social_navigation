@@ -1,0 +1,12 @@
+string encounter_id
+string navigation_goal_id
+string start_request_id
+string evidence_id
+
+string obstacle_id
+string tracking_session_id
+string person_id
+uint64 identity_generation
+
+int64 scan_ns
+int64 image_ns

@@ -22,7 +22,7 @@ Architecture:
     - Navigation execution belongs exclusively to navigation.launch.py.
     - ROS interface configuration is loaded from the central social_system.yaml.
 """
-from g1_social_common.dialogue_texts import DEFAULT_DIALOGUE_LANGUAGE, supported_languages
+from g1_social_common import DEFAULT_DIALOGUE_LANGUAGE, supported_languages
 
 import os
 

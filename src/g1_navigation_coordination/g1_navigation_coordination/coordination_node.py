@@ -6,15 +6,17 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan
 from tf2_ros import Buffer, TransformListener
 from nav_msgs.msg import Path
-from math import isfinite
+from math import isfinite, hypot
 from typing import Optional
 import json
+from uuid import uuid4
 from std_msgs.msg import String
 
 from g1_social_msgs.msg import (
     ModeCNavigationResumed,
     PathClearanceObservation,
     PersonDetectionArray,
+    ExecutedDetourBlock,
 )
 
 from .navigation import (
@@ -45,7 +47,8 @@ from .ros_adapters import (
 from .navigation_runtime import NavigationRuntime
 from .om_supervisor import (
     NavigationTransition, 
-    OMSupervisor, 
+    OMSupervisor,
+    DialogueReason, 
     DialogueRequest, 
     SocialModeTransition
 )
@@ -137,6 +140,11 @@ class CoordinationNode(DetourGeometryMixin, Node):
                 self._on_mode_c_observation_insufficient
             ),
         )
+        
+        self._mode_coordination.bind_dialogue_completion(
+            self._runtime.on_dialogue_finished,
+            on_directional_recovery=self._runtime.on_directional_recovery,
+        )
 
         self._runtime_timer = self.create_timer(0.1, self._on_runtime_timer)
 
@@ -155,6 +163,15 @@ class CoordinationNode(DetourGeometryMixin, Node):
 
         self._route_progress = RouteProgress.INSUFFICIENT
         self._detour_count = 0
+
+        self._engaged_ns = 0
+        self._executed_block = None
+        self._last_block_image_ns = 0
+        self._block_pub = self.create_publisher(
+            ExecutedDetourBlock,
+            "/coordination/executed_detour_block",
+            10,
+        )
 
         self._resume_subscription = self.create_subscription(
             ModeCNavigationResumed,
@@ -195,52 +212,6 @@ class CoordinationNode(DetourGeometryMixin, Node):
             persons_topic,
             self._on_person_detections,
             qos_profile_sensor_data,
-        )
-
-    def _receive_observation_insufficient(
-        self,
-        msg: String,
-    ) -> None:
-        """Validate an observation-loss report for the current encounter."""
-
-        try:
-            data = json.loads(msg.data)
-        except (ValueError, TypeError):
-            return
-
-        if (
-            not isinstance(data, dict)
-            or type(data.get("version")) is not int
-            or data["version"] != 1
-            or data.get("reason") != "INSUFFICIENT_OBSERVATION"
-            or self._mode != "N-C"
-            or not self._encounter_id
-            or data.get("supervisor_session_id") != self._session_id
-            or type(data.get("mode_revision")) is not int
-            or data["mode_revision"] != self._revision
-            or data.get("encounter_id") != self._encounter_id
-        ):
-            return
-
-        transition = self._on_observation_insufficient(
-            self._encounter_id
-        )
-
-        if transition is None:
-            return
-
-
-        self.publish_state(
-            transition.current_mode,
-            "",
-            transition.reason,
-        )
-
-        self._node.get_logger().warning(
-            f"{transition.previous_mode} -> "
-            f"{transition.current_mode} | "
-            f"encounter={transition.encounter_id} | "
-            f"reason={transition.reason}"
         )
 
     def _create_navigation_runtime(self) -> NavigationRuntime:
@@ -303,8 +274,137 @@ class CoordinationNode(DetourGeometryMixin, Node):
             ).value,
         )
 
+    def _observe_executed_block(self, msg: PersonDetectionArray) -> None:
+        """Associate a post-engagement obstacle on the current route with one person."""
+        resume = self._mode_c_resume
+        target = self._path_target
+        stamp = msg.image_header.stamp
+        image_ns = stamp.sec * 1_000_000_000 + stamp.nanosec
+        now = self.get_clock().now().nanoseconds
+
+        # An old image must not replace newer evidence. A future image cannot
+        # contribute a watermark, since that would suppress later valid images.
+        if image_ns <= self._last_block_image_ns or image_ns > now:
+            return
+
+        self._last_block_image_ns = image_ns
+        previous = self._executed_block
+        self._executed_block = None
+
+        if (
+            resume is None
+            or target is None
+            or self._detour_count != 2
+            or self._route_progress != RouteProgress.DETOUR_ENGAGED
+            or self._engaged_ns <= 0
+            or min(image_ns, target.scan_stamp_ns) <= self._engaged_ns
+            or not 0 <= now - target.scan_stamp_ns <= self._max_scan_age_ns
+            or now - image_ns > self._max_scan_age_ns
+            or abs(image_ns - target.scan_stamp_ns) > self._max_sensor_skew_ns
+            or msg.processing_stage != msg.IDENTITY
+            or not msg.identity_evaluated
+            or not msg.source_observation_complete
+            or msg.source_detection_count != len(msg.candidates)
+            or not msg.tracking_session_id
+            or msg.header.frame_id != "odom"
+        ):
+            return
+
+        matches = []
+        policy = self._block_association
+        for person in msg.candidates:
+            position = person.position
+            meta = position.metadata
+            depth = person.depth_evidence
+            position_ns = (
+                meta.header.stamp.sec * 1_000_000_000
+                + meta.header.stamp.nanosec
+            )
+
+            # Incomplete geometry prevents a unique spatial association.
+            if (
+                meta.status != meta.AVAILABLE
+                or meta.header.frame_id != "odom"
+                or position_ns != image_ns
+                or not meta.quality > 0.0
+                or not isfinite(position.value.x)
+                or not isfinite(position.value.y)
+                or depth.status != depth.AVAILABLE
+                or not depth.image_selected
+                or abs(depth.image_offset_ns) > self._max_depth_skew_ns
+            ):
+                return
+
+            distance = hypot(
+                position.value.x - target.x_odom_m,
+                position.value.y - target.y_odom_m,
+            )
+            if distance <= policy.max_distance_m:
+                matches.append(person)
+
+        if len(matches) != 1:
+            return
+
+        person = matches[0]
+        if (
+            not person.identity_confirmed
+            or not person.person_id
+            or person.identity_generation <= 0
+            or not person.source_detection.score >= policy.min_detection_score
+        ):
+            return
+
+        same_block = (
+            previous is not None
+            and previous.start_request_id == resume.start_request_id
+            and previous.obstacle_id == target.obstacle_id
+            and previous.tracking_session_id == msg.tracking_session_id
+            and previous.person_id == person.person_id
+            and previous.identity_generation == person.identity_generation
+            and 0 < image_ns - previous.image_ns <= self._max_scan_age_ns
+        )
+
+        block = ExecutedDetourBlock()
+        block.encounter_id = resume.encounter_id
+        block.navigation_goal_id = resume.navigation_goal_id
+        block.start_request_id = resume.start_request_id
+        block.evidence_id = previous.evidence_id if same_block else uuid4().hex
+        block.obstacle_id = target.obstacle_id
+        block.tracking_session_id = msg.tracking_session_id
+        block.person_id = person.person_id
+        block.identity_generation = person.identity_generation
+        block.scan_ns = target.scan_stamp_ns
+        block.image_ns = image_ns
+        self._executed_block = block
+        self._block_pub.publish(block)
+
+    def _current_executed_block(self, request: DialogueRequest, now: int) -> bool:
+        """Require a live reference to the same measured restart and obstruction."""
+        block = self._executed_block
+        resume = self._mode_c_resume
+        return bool(
+            block is not None
+            and resume is not None
+            and self._detour_count == 2
+            and self._engaged_ns > 0
+            and request.encounter_id == block.encounter_id == resume.encounter_id
+            and request.navigation_goal_id
+                == block.navigation_goal_id == resume.navigation_goal_id
+            and request.start_request_id
+                == block.start_request_id == resume.start_request_id
+            and request.blockage_evidence_id == block.evidence_id
+            and self._engaged_ns < block.scan_ns <= now
+            and self._engaged_ns < block.image_ns <= now
+            and now - block.scan_ns <= self._max_scan_age_ns
+            and now - block.image_ns <= self._max_scan_age_ns
+        )
+    
     def _on_person_detections(self, msg: PersonDetectionArray) -> None:
         """Forward identity-stage RGB-D evidence for the active attempt."""
+        
+        if self._runtime.navigation_mode == "N-C":
+            self._observe_executed_block(msg)
+        
         if self._runtime.active_obstacle_id is None:
             return
 
@@ -351,6 +451,11 @@ class CoordinationNode(DetourGeometryMixin, Node):
         self._resume_origin = None
         self._route_progress = RouteProgress.INSUFFICIENT
 
+        self._engaged_ns = 0
+        self._executed_block = None
+        self._last_block_image_ns = 0
+        self._path_target = None
+
         self.get_logger().info(
             "[COORDINATION] Navigation restart linked to blocked path | "
             f"encounter={msg.encounter_id} | goal={msg.navigation_goal_id} | "
@@ -361,12 +466,31 @@ class CoordinationNode(DetourGeometryMixin, Node):
         self,
         request: DialogueRequest,
     ) -> Optional[SocialModeTransition]:
-        """Let the supervisor decide whether this encounter enters N-D."""
+        """Check measured detour engagement before supervisor admission."""
+        minimum_detours = {
+            DialogueReason.SECOND_DETOUR_UNAVAILABLE: 1,
+            DialogueReason.SECOND_DETOUR_BLOCKED: 2,
+        }.get(request.reason)
+
+        if minimum_detours is not None:
+            resume = self._mode_c_resume
+            if (
+                resume is None
+                or resume.encounter_id != request.encounter_id
+                or self._detour_count < minimum_detours
+            ):
+                return None
+
+        if request.reason == DialogueReason.SECOND_DETOUR_BLOCKED:
+            now = self.get_clock().now().nanoseconds
+            if not self._current_executed_block(request, now):
+                return None
+            
         return self._runtime.on_dialogue_requested(
             request,
             dialogue_permitted=self._dialogue_permitted,
         )
-
+    
     def _on_mode_c_observation_insufficient(
         self,
         encounter_id: str,
@@ -423,6 +547,11 @@ class CoordinationNode(DetourGeometryMixin, Node):
 
         self._route_progress = RouteProgress.INSUFFICIENT
         self._detour_count = 0
+
+        self._engaged_ns = 0
+        self._executed_block = None
+        self._last_block_image_ns = 0
+        self._path_target = None
 
         self._geometry_candidate = None
 
@@ -515,8 +644,10 @@ class CoordinationNode(DetourGeometryMixin, Node):
             return
 
         self._route_progress = result
+
         if result == RouteProgress.DETOUR_ENGAGED:
             self._detour_count += 1
+            self._engaged_ns = observation.scan_stamp_ns
 
         self.get_logger().info(
             "[COORDINATION] Route progress | "
@@ -577,11 +708,15 @@ class CoordinationNode(DetourGeometryMixin, Node):
             min_group_points=1,
         )
         if frame is None:
+            self._executed_block = None
+            self._path_target = None
             return
 
         scan_ns = frame.scan_stamp_ns
         now_ns = self.get_clock().now().nanoseconds
         if not 0 <= now_ns - scan_ns <= self._max_scan_age_ns:
+            self._executed_block = None
+            self._path_target = None
             return
 
         # A single measured point can obstruct the path.
@@ -607,6 +742,8 @@ class CoordinationNode(DetourGeometryMixin, Node):
 
         path = self._path_history.at_scan(scan_ns)
         if path is None:
+            self._executed_block = None
+            self._path_target = None
             return
 
         observation = observe_path_at_scan(
@@ -617,6 +754,8 @@ class CoordinationNode(DetourGeometryMixin, Node):
             max_path_distance_m=self._max_path_distance_m,
         )
         if observation is None:
+            self._executed_block = None
+            self._path_target = None
             return
 
         self._record_resume_origin(observation)
@@ -628,6 +767,15 @@ class CoordinationNode(DetourGeometryMixin, Node):
             lookahead_m=self._lookahead_m,
             half_width_m=self._half_width_m,
         )
+        
+        block = self._executed_block
+        if block is not None and (
+            self._path_target is None
+            or self._path_target.obstacle_id != block.obstacle_id
+            or scan_ns - block.scan_ns > self._max_scan_age_ns
+        ):
+            self._executed_block = None
+
         if self._path_target is None:
             return
 

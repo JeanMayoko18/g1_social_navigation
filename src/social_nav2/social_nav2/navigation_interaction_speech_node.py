@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 
 """Publish deterministic speech messages for navigation interactions."""
-from g1_social_common.dialogue_texts import DEFAULT_DIALOGUE_LANGUAGE, get_dialogue_text, supported_languages
+from g1_social_common import DEFAULT_DIALOGUE_LANGUAGE, get_dialogue_text, supported_languages
 
 from collections import deque
 from typing import Deque, Set, Tuple

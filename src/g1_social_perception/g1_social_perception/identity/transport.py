@@ -149,4 +149,5 @@ class SourceOrder:
 
         self.session = session
         self.last_ns = source
+        
 

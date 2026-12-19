@@ -1,0 +1,93 @@
+interfaces:
+  topics:
+    odom: /odom
+    scan: /scan
+    map: /map
+
+  frames:
+    global: map
+    odom: odom
+    base: base_footprint
+
+  # Camera defaults are independent of navigation and base geometry.
+  perception:
+    default: tiago
+    models:
+      g1: unitree
+      g1_23dof: unitree
+      g1_29dof: unitree
+      go1: unitree
+      go2: unitree
+      go2w: unitree
+      h1: unitree
+      h1_2: unitree
+      b1: unitree
+      b2: unitree
+      b2w: unitree
+      tiago: tiago
+    profiles:
+      unitree:
+        rgb_topic: /camera/camera/color/image_raw
+        depth_topic: /camera/camera/aligned_depth_to_color/image_raw
+        camera_info_topic: /camera/camera/aligned_depth_to_color/camera_info
+        camera_optical_frame: camera_color_optical_frame
+        register_depth: false
+        transport: compressed
+      tiago:
+        rgb_topic: /head_front_camera/rgb/image_raw
+        depth_topic: /head_front_camera/depth/image_raw
+        camera_info_topic: /head_front_camera/depth/camera_info
+        rgb_camera_info_topic: /head_front_camera/rgb/camera_info
+        camera_optical_frame: head_front_camera_color_optical_frame
+        register_depth: true
+        transport: raw
+
+  motion:
+    common:
+      navigation_command_topic: /cmd_vel
+      processed_command_topic: /cmd_vel_nav_scaled
+      teleoperation_topic: /cmd_vel_teleop
+      mux_output_topic: /cmd_vel_mux
+      message_type: geometry_msgs/msg/Twist
+
+    robots:
+      g1:
+        native_cmd_vel_topic: /cmd_vel_rlsar
+        motion_monitor_topic: /cmd_vel_rlsar
+        native_message_type: geometry_msgs/msg/Twist
+        adapter: cmd_vel_qos_adapter
+        status: EXISTING_CONFIGURATION
+
+      tiago:
+        native_cmd_vel_topic: /cmd_vel
+        motion_monitor_topic: /cmd_vel
+        native_message_type: geometry_msgs/msg/Twist
+        adapter: null
+        status: EXISTING_CONFIGURATION
+
+        review_observations:
+          review_only: true
+          command_input:
+            topic: /cmd_vel
+            message_type: geometry_msgs/msg/Twist
+          controller_input:
+            topic: /mobile_base_controller/cmd_vel
+            message_type: geometry_msgs/msg/TwistStamped
+          controller_feedback:
+            topic: /mobile_base_controller/cmd_vel_out
+            message_type: geometry_msgs/msg/TwistStamped
+            semantics_confirmed: false
+            physical_motion_measurement: false
+          odometry:
+            topic: /mobile_base_controller/odom
+            message_type: nav_msgs/msg/Odometry
+          laser_odometry:
+            topic: /direct_laser_odometry/odom
+            message_type: nav_msgs/msg/Odometry
+
+      generic:
+        native_cmd_vel_topic: /cmd_vel
+        motion_monitor_topic: /cmd_vel
+        native_message_type: geometry_msgs/msg/Twist
+        adapter: cmd_vel_qos_adapter
+        status: EXISTING_CONFIGURATION

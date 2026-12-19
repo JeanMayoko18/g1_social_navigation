@@ -33,7 +33,7 @@ This launch does NOT own:
 Speech is owned by social_navigation_bringup/speech.launch.py.
 Navigation execution is owned by social_navigation_bringup/navigation.launch.py.
 """
-from g1_social_common.dialogue_texts import DEFAULT_DIALOGUE_LANGUAGE, supported_languages
+from g1_social_common import DEFAULT_DIALOGUE_LANGUAGE, supported_languages
 
 import os
 from pathlib import Path

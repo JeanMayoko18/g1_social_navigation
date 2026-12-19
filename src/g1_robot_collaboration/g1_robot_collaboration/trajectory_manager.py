@@ -57,10 +57,12 @@ from tf2_ros import (
     TransformListener,
 )
 
-from nav2_msgs.action import (
-    ComputePathThroughPoses,
-    ComputePathToPose,
-)
+from nav2_msgs.action import ComputePathToPose
+
+try:
+    from nav2_msgs.action import ComputePathThroughPoses
+except ImportError:
+    ComputePathThroughPoses = None
 from action_msgs.msg import GoalStatus
 from rclpy.action import ActionClient
 from rclpy.action.client import ClientGoalHandle
@@ -369,12 +371,14 @@ class TrajectoryManager(Node):
             callback_group=self.callback_group,
         )
 
-        self.compute_path_through_poses_client = ActionClient(
-            self,
-            ComputePathThroughPoses,
-            self.compute_path_through_poses_action,
-            callback_group=self.callback_group,
-        )
+        self.compute_path_through_poses_client = None
+        if ComputePathThroughPoses is not None:
+            self.compute_path_through_poses_client = ActionClient(
+                self,
+                ComputePathThroughPoses,
+                self.compute_path_through_poses_action,
+                callback_group=self.callback_group,
+            )
 
         self.cleanup_timer = self.create_timer(
             1.0,
@@ -781,6 +785,15 @@ class TrajectoryManager(Node):
         terminal result.
         """
         request_id = metadata.request_id
+
+        if self.compute_path_through_poses_client is None:
+            self._publish_generation_result(
+                request_id,
+                "FAILED",
+                "DIRECTIONAL_PLANNER_INTERFACE_UNAVAILABLE",
+            )
+            self._remove_request(request_id)
+            return
 
         try:
             waypoint = self._build_directional_waypoint(

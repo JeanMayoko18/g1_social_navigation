@@ -118,6 +118,10 @@ def _launch_speech(context):
             {
                 "enabled": True,
                 "audio_backend": audio_backend,
+                "native_tts_action": LaunchConfiguration("native_tts_action"),
+                "robot_speaker": LaunchConfiguration("robot_speaker"),
+                "robot_speaker_rate": LaunchConfiguration("robot_speaker_rate"),
+                "robot_player_node": LaunchConfiguration("robot_player_node"),
                 "audio_player": LaunchConfiguration(
                     "audio_player"
                 ),
@@ -139,6 +143,12 @@ def _launch_speech(context):
 def generate_launch_description():
     return LaunchDescription(
         [
+            DeclareLaunchArgument(
+                "native_tts_action", default_value="disabled",
+            ),
+            DeclareLaunchArgument("robot_speaker", default_value="disabled"),
+            DeclareLaunchArgument("robot_speaker_rate", default_value="16000"),
+            DeclareLaunchArgument("robot_player_node", default_value="audio_play"),
             DeclareLaunchArgument(
                 "runtime_host",
                 description="Speech host: pc | robot",

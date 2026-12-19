@@ -25,6 +25,7 @@ from std_srvs.srv import SetBool
 
 from g1_qos_manager.profiles import reliable_qos
 from g1_qos_manager.resolver import resolve_subscription_qos
+from g1_social_perception.image_subscription import ImageSubscription
 
 
 PREFIX = b"G1RESULT "
@@ -259,8 +260,8 @@ class PersonYoloTrackSourceNode(Node):
             prefer_sensor_data=True,
         )
 
-        self.subscription = self.create_subscription(
-            Image,
+        self.subscription = ImageSubscription(
+            self,
             self.image_topic,
             self.image_callback,
             qos,
@@ -412,7 +413,7 @@ class PersonYoloTrackSourceNode(Node):
     
     def publish_annotated_image(self, frame, detections):
 
-        if self.debug_publisher is None:
+        if self.debug_publisher is None or not self.debug_publisher.get_subscription_count():
             return
 
         source = frame.get("debug_image")

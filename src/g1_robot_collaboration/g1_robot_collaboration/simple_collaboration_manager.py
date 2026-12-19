@@ -325,6 +325,12 @@ class ModularCDCollaborationManager(
         self._accepted_mode_c_start = None
         self._mode_c_clear_decision = None
         self._pending_coordinated_resolution = None
+        self._coordinated_dialogue_entry = None
+        # --------------------------------------------------
+        # OMS-08 — TERMINAL HRI FALLBACK REPORT
+        # --------------------------------------------------
+
+        self._oms08_fallback_report = None
 
         # ==================================================
         # COORDINATION — SUPERVISOR STATE UPDATES
@@ -340,6 +346,12 @@ class ModularCDCollaborationManager(
         # ==================================================
 
         self._initialize_mode_c_path_resume()
+
+        # ==================================================
+        # OMS-08 — TERMINAL CLEANUP DIAGNOSTICS
+        # ==================================================
+
+        self._initialize_terminal_cleanup_reporting()
 
 # ============================================================
 # PUBLIC MANAGER INTERFACES

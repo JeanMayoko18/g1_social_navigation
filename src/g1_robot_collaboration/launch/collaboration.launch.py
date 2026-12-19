@@ -43,7 +43,7 @@ Notes:
     - This launch does not start ROS4HRI.
     - This launch does not start TTS.
 """
-from g1_social_common.dialogue_texts import DEFAULT_DIALOGUE_LANGUAGE, supported_languages
+from g1_social_common import DEFAULT_DIALOGUE_LANGUAGE, supported_languages
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument

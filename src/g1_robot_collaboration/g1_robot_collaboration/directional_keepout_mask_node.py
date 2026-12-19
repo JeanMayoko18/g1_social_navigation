@@ -985,6 +985,16 @@ class DirectionalKeepoutMaskNode(Node):
         current = self.active_request
 
         if current is None:
+            previous = self._last_revoked_request
+
+            # Replay only the last exact confirmed revocation.
+            if (
+                self.state == "REVOKED"
+                and previous is not None
+                and self._same_request(previous, request)
+            ):
+                self._publish_status(previous)
+
             return
 
         if not self._same_request(current, request):
@@ -993,7 +1003,7 @@ class DirectionalKeepoutMaskNode(Node):
         if self.state == "REVOKING":
             self._publish_status(current)
             return
-
+        
         had_mask = self.last_mask_published_at > 0.0
 
         self.state = "REVOKING"
@@ -1875,7 +1885,6 @@ class DirectionalKeepoutMaskNode(Node):
             return
 
         # First installation requires qualified OBSERVED
-
         selected = self._select_directional_geometry(request)
 
         if selected is None or selected[2] != "OBSERVED":

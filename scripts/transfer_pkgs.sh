@@ -1,70 +1,114 @@
 #!/usr/bin/env bash
+# TIAGo: preview, transfer, then check the remote directory.
+# bash ~/g1_ws/scripts/transfer_pkgs.sh tiago --preview
+# bash ~/g1_ws/scripts/transfer_pkgs.sh tiago
+# ssh pal@10.68.0.1 'ls -1 ~/g1_ws/src/'
+#
+# Unitree G1: preview, transfer, then check the remote directory.
+# bash ~/g1_ws/scripts/transfer_pkgs.sh g1 --preview
+# bash ~/g1_ws/scripts/transfer_pkgs.sh g1
+# ssh unitree@192.168.123.164 'ls -1 ~/g1_ws/src/'
+#
+# First installation: include local ROS dependencies.
+# bash ~/g1_ws/scripts/transfer_pkgs.sh tiago --deps --preview
+# bash ~/g1_ws/scripts/transfer_pkgs.sh tiago --deps
+# bash ~/g1_ws/scripts/transfer_pkgs.sh g1 --deps
+# After transferring the 12 packages: send only dependencies and build scripts.
+# bash ~/g1_ws/scripts/transfer_pkgs.sh tiago --deps-only --preview
+# bash ~/g1_ws/scripts/transfer_pkgs.sh tiago --deps-only
+# Update the launcher without transferring packages:
+# bash ~/g1_ws/scripts/transfer_pkgs.sh tiago --launch-only --preview
+# bash ~/g1_ws/scripts/transfer_pkgs.sh tiago --launch-only
+# bash ~/g1_ws/scripts/transfer_pkgs.sh g1 --launch-only
+# Transfer the complete maps directory, including subdirectories:
+# bash ~/g1_ws/scripts/transfer_pkgs.sh tiago --maps-only --preview
+# bash ~/g1_ws/scripts/transfer_pkgs.sh tiago --maps-only
+# bash ~/g1_ws/scripts/transfer_pkgs.sh g1 --maps-only
 
-ROBOT_HOST="${ROBOT_HOST:-unitree@192.168.123.164}"
-ROBOT_WORKSPACE="${ROBOT_WORKSPACE:-/home/unitree/g1_ws}"
+set -euo pipefail
 
-cd ~/g1_ws || exit 1
+source "$(dirname "$0")/robot_hosts.bash"
+
+usage() {
+    echo "Usage: bash \"$0\" ROBOT [--preview] [--deps | --deps-only | --launch-only | --maps-only]"
+    echo "Standard transfers include scripts/launch_social_navigation.sh and maps/."
+    echo "Use --maps-only to transfer the complete maps directory."
+    echo "Use --launch-only to update just the navigation launcher."
+    echo "Use --deps to include local ROS dependencies on a fresh robot."
+    echo "Use --deps-only to send just the local dependencies and build scripts."
+    echo "Preview locally without SSH, then run the transfer:"
+    local name
+    for name in "${!hosts[@]}"; do
+        echo
+        echo "  bash \"$0\" $name --preview"
+        echo "  bash \"$0\" $name"
+    done
+}
+
+robot="${1:-}"
+case "$robot" in
+    -h|--help) usage; exit 0 ;;
+    unitree) robot=g1 ;;
+esac
+if [[ -z "$robot" || -z "${hosts[$robot]:-}" ]]; then
+    usage >&2
+    exit 2
+fi
+ROBOT_HOST="${hosts[$robot]}"
+ROBOT_WORKSPACE="${workspaces[$robot]}"
+
+cd "$(dirname "$0")/.."
+source scripts/robot_packages.bash
+shift
+preview=false
+mode=standard
+for option in "$@"; do
+    case "$option" in
+        --preview) preview=true ;;
+        --deps|--deps-only|--launch-only|--maps-only)
+            if [[ "$mode" != standard ]]; then usage >&2; exit 2; fi
+            mode="$option" ;;
+        *) usage >&2; exit 2 ;;
+    esac
+done
+case "$mode" in
+    --deps) packages+=("${local_dependencies[@]}") ;;
+    --deps-only) packages=("${local_dependencies[@]}") ;;
+    --launch-only|--maps-only) packages=() ;;
+esac
 
 echo "[CONFIG] Robot:     $ROBOT_HOST"
 echo "[CONFIG] Workspace: $ROBOT_WORKSPACE"
 
-ssh "$ROBOT_HOST" "mkdir -p '$ROBOT_WORKSPACE/src'" || {
-    echo "[ERROR] SSH connection failed"
-    exit 1
-}
-
-cd ~/g1_ws || exit 1
-
-packages=(
-    g1_qos_manager
-    g1_social_costmap
-    social_nav2
-    g1_social_perception
-    g1_social_common
-    social_navigation_bringup
-    g1_robot_explainability
-    g1_robot_collaboration
-    g1_navigation_coordination
-    g1_social_msgs
-    g1_hri
-    g1_pc_asr
-    #g1_dwb_critics
-    #g1_speaker_association
-    rl_sar
-)
-
-echo "===== START $(date) ====="
-
+sources=()
+if [[ "$mode" == standard || "$mode" == --deps || "$mode" == --maps-only ]]; then
+    [[ -d maps ]] || { echo "[ERROR] Missing $PWD/maps" >&2; exit 1; }
+    sources+=(maps/)
+fi
+if [[ "$mode" != --launch-only && "$mode" != --maps-only ]]; then
+    sources+=(scripts/build_robot.sh scripts/robot_packages.bash)
+fi
+if [[ "$mode" != --deps-only && "$mode" != --maps-only ]]; then
+    bash -n scripts/launch_social_navigation.sh
+    sources+=(scripts/launch_social_navigation.sh)
+fi
 for package_name in "${packages[@]}"; do
-    echo
-    echo "===== START $package_name ====="
-
-    rsync \
-        -ah \
-        --stats \
-        --exclude '__pycache__/' \
-        --exclude '*.pyc' \
-        "src/$package_name/" \
-        "$ROBOT_HOST:$ROBOT_WORKSPACE/src/$package_name/"
-
-    status=$?
-
-    echo "===== END $package_name : rsync=$status ====="
-
-    if (( status != 0 )); then
-        echo "[ERROR] $package_name failed"
-        exit "$status"
+    if [[ ! -f "src/$package_name/package.xml" ]]; then
+        echo "[ERROR] Missing src/$package_name/package.xml" >&2
+        exit 1
     fi
+    sources+=("src/$package_name/")
 done
 
-echo
+echo "[CONFIG] Packages:  ${#packages[@]}"
+printf '  %s\n' "${sources[@]}"
+if $preview; then
+    exit 0
+fi
+
+rsync -ahR --mkpath --stats \
+    --include='/maps/***' \
+    --exclude='.git' --exclude='__pycache__/' --exclude='*.pyc' \
+    --exclude='*.bak' --exclude='build/' --exclude='install/' --exclude='log/' \
+    "${sources[@]}" "$ROBOT_HOST:$ROBOT_WORKSPACE/"
 echo "===== ALL TRANSFERS FINISHED ====="
-echo "===== END $(date) ====="
-
-exit 0
-
-# bash ~/g1_ws/transfer_pkgs.sh > ~/transfer_debug.log 2>&1
-#export ROBOT_HOST="unitree@192.168.123.164"
-#export ROBOT_WORKSPACE="/home/unitree/g1_ws"
-
-#bash ~/g1_ws/transfer_pkgs.sh

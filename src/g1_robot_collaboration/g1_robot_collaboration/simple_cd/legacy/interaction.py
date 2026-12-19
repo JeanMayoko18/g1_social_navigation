@@ -12,14 +12,14 @@ from g1_social_msgs.msg import (
 )
 
 
-from g1_social_common.collaboration_states import (
+from g1_social_common import (
     STATE_NAVIGATING,
     STATE_REPLANNING,
     STATE_WAITING,
     STATE_WAITING_FOR_CONFIRMATION,
     STATE_WAITING_FOR_HUMAN,
+    get_dialogue_text,
 )
-from g1_social_common.dialogue_texts import get_dialogue_text
 
 
 class InteractionMixin:

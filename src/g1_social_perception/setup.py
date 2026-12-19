@@ -95,6 +95,7 @@ DATA_FILES += resource_files(
 # Grouping documents responsibilities; it does not define launch order.
 
 CONSOLE_SCRIPTS = [
+    "rviz_image_link = g1_social_perception.rviz_image_link:main",
     # Sensor and source-message ingress.
     "image_ingress = "
     "g1_social_perception.image_ingress_node:main",

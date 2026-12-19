@@ -10,3 +10,5 @@ string reason
 string initial_tracking_session_id
 string initial_person_id
 uint64 initial_identity_generation
+# Request that caused entry into N-D. Empty for unrelated transitions.
+string dialogue_request_id

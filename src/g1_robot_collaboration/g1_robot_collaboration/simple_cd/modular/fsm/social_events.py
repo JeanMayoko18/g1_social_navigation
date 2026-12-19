@@ -21,11 +21,8 @@ Constraints:
     - Event admission does not authorize physical motion.
 """
 
-from g1_social_common.collaboration_states import (
+from g1_social_common import (
     STATE_STOPPING_FOR_SOCIAL_CONFLICT,
-)
-
-from g1_social_common.social_navigation_events import (
     SOCIAL_EVENT_CLEAR,
     SOCIAL_EVENT_INTRUSION_CONFIRMED,
     SOCIAL_EVENT_OBSERVATION_LOST,
@@ -126,6 +123,7 @@ class SocialEventsMixin:
         *,
         encounter_id: str,
         reason: str,
+        executed_block=None,
         human_blockage_confirmed: bool,
         negotiation_can_free_passage: bool,
     ) -> bool:
@@ -139,22 +137,24 @@ class SocialEventsMixin:
         return self._mode_coordination.request_dialogue(
             encounter_id=encounter_id,
             reason=reason,
+            executed_block=executed_block,
             human_blockage_confirmed=human_blockage_confirmed,
             negotiation_can_free_passage=negotiation_can_free_passage,
         )
     
     def _on_mode_c_clear(self, msg):
         """Record complete social clearance for the active N-C encounter."""
-        state = self._mode_coordination.state
-        encounter_id = self._current_coordinated_encounter_id()
-
-        if (
-            state is None
-            or state.mode != "N-C"
-            or not encounter_id
-            or self.pending_terminal_stop is not None
-            or not self._scope
-        ):
+        key = self._mode_c_resume_key()
+        if self._coordination_enabled:
+            state = self._mode_coordination.state
+            encounter_id = self._current_coordinated_encounter_id()
+            if state is None or state.mode != "N-C" or not encounter_id:
+                return
+        elif key is not None:
+            encounter_id = key.encounter
+        else:
+            return
+        if self.pending_terminal_stop is not None or not self._scope:
             return
 
         if not self._is_fresh_social_decision(msg):
@@ -209,10 +209,14 @@ class SocialEventsMixin:
             self._on_mode_c_clear(msg)
 
             if self._mode_c_clear_decision is msg and previous is not msg:
+                self.latest_social_decision = msg
                 state = self._mode_coordination.state
+                key = self._mode_c_resume_key()
+                if not self._coordination_enabled and key is None:
+                    return
                 self._social_clear_binding = (
-                    state.supervisor_session_id,
-                    state.encounter_id,
+                    state.supervisor_session_id if self._coordination_enabled else key.session,
+                    state.encounter_id if self._coordination_enabled else key.encounter,
                     self.active_navigation_goal_id,
                     self._goal_epoch,
                     self._scope,
@@ -229,6 +233,7 @@ class SocialEventsMixin:
                 sequence is not None
                 and self._validate_participant_context(msg, event)
             ):
+                self.latest_social_decision = msg
                 self._invalidate_mode_c_clearance()
 
             # Intrusion admission owns its own sequence watermark.
@@ -275,6 +280,7 @@ class SocialEventsMixin:
             return
 
         producer = self._scope[1]
+        self.latest_social_decision = msg
         self._watermarks[producer] = sequence
         self._invalidate_mode_c_clearance()
         
@@ -433,9 +439,15 @@ class SocialEventsMixin:
 
         self._scope = scope
         self._released = False
-        self._episode_mode = (
-            "C" if self.interaction == "none" or reuse_adaptation else "D"
-        )
+
+        if self._coordination_enabled:
+            # Start with autonomous resolution. The supervisor authorizes N-D.
+            self._episode_mode = "C"
+        else:
+            # Preserve the fixed configuration selected for the experiment.
+            self._episode_mode = (
+                "C" if self.interaction == "none" or reuse_adaptation else "D"
+            )
         # A new encounter starts with autonomous resolution.
         # Keep mode D when a confirmed agreement still applies.
         #self._episode_mode = "D" if keep_permission else "C"

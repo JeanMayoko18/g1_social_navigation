@@ -242,6 +242,13 @@ external/TrackEval/
 !/scripts/
 /scripts/*
 !/scripts/build_packages.sh
+!/scripts/build_robot.sh
+!/scripts/robot_packages.bash
+!/scripts/robot_hosts.bash
+!/scripts/robot_internet.sh
+!/scripts/check_yolo_robot.py
+!/scripts/install_tiago_yolo_offline.sh
+/offline/tiago-yolo11-cpu.tar
 !/scripts/launch_g1_hardware.sh
 !/scripts/launch_social_navigation.sh
 !/scripts/transfer_pkgs.sh
@@ -262,3 +269,19 @@ external/TrackEval/
 !/img/logos/logo-sweet.png
 !/img/logos/robotica.png
 # END managed public repository rules
+
+# =============================================================================
+# Deprecated, unused and backup resources
+# =============================================================================
+
+# Ignore these directories at any depth
+unused/
+backup/
+
+# Temporary backup files
+*.bak
+*.backup
+*.old
+*.orig
+*~
+

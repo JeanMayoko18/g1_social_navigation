@@ -72,7 +72,7 @@ from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional
-from g1_social_common.dialogue_texts import language_settings, supported_languages
+from g1_social_common import language_settings, supported_languages
 import rclpy
 
 from rclpy.node import Node
@@ -127,7 +127,7 @@ SPEECH_CANCELED = "CANCELED"
 # LANGUAGES
 # =============================================================================
 
-from g1_social_common.dialogue_texts import (
+from g1_social_common import (
     normalize_dialogue_language,
 )
 
@@ -630,6 +630,33 @@ class PiperTTSNode(Node):
         self.audio_backend_ready = (
             self._initialize_audio_backend()
         )
+        self.robot_speaker = self.declare_parameter("robot_speaker", "disabled").value
+        self.robot_rate = self.declare_parameter("robot_speaker_rate", 16000).value
+        self.robot_player = self.declare_parameter("robot_player_node", "audio_play").value
+        self.robot_pub = None
+        if self.robot_speaker == "unitree":
+            self.audio_backend_ready |= self._initialize_unitree_backend()
+        elif self.robot_speaker != "disabled":
+            if not 8000 <= self.robot_rate <= 96000:
+                raise ValueError("robot_speaker_rate must be between 8000 and 96000 Hz")
+            try:
+                from audio_common_msgs.msg import AudioData
+            except ImportError:
+                self.get_logger().warning("AudioData unavailable; using local playback")
+            else:
+                self.robot_pub = self.create_publisher(AudioData, self.robot_speaker, 10)
+                self.audio_backend_ready = True
+        self.native_client = None
+        self.native_action = self.declare_parameter("native_tts_action", "disabled").value
+        if self.native_action != "disabled":
+            from rclpy.action import ActionClient
+            try:
+                from tts_msgs.action import TTS
+            except ImportError:
+                self.get_logger().warning("[TTS] tts_msgs unavailable; using local speech.")
+            else:
+                self.native_client = ActionClient(self, TTS, self.native_action)
+                self.get_logger().info(f"[TTS] Preferred robot action: {self.native_action}")
 
         # =====================================================================
         # MODEL VALIDATION
@@ -1348,7 +1375,8 @@ class PiperTTSNode(Node):
         # Explicit English fallback
         # -------------------------------------------------------------
 
-        if model is None:
+        native_ready = self.native_client is not None and self.native_client.server_is_ready()
+        if model is None and not native_ready:
 
             if (
                 fallback_text
@@ -1385,7 +1413,7 @@ class PiperTTSNode(Node):
             "is_turn_cue": False,
         }
 
-        if not self.runtime_ready:
+        if not self.runtime_ready and not native_ready:
             self._finish_speech(
                 job,
                 success=False,
@@ -1395,7 +1423,7 @@ class PiperTTSNode(Node):
             )
             return
 
-        if model is None:
+        if model is None and not native_ready:
             self.unsupported_languages += 1
 
             self._finish_speech(
@@ -1818,7 +1846,9 @@ class PiperTTSNode(Node):
 
             elif phase == "PLAYBACK":
 
-                if self.audio_backend == AUDIO_BACKEND_APLAY:
+                if job.get("unitree_active"):
+                    process = self.unitree_process
+                elif self.audio_backend == AUDIO_BACKEND_APLAY:
                     process = self.aplay_process
 
                 elif self.audio_backend == AUDIO_BACKEND_UNITREE:
@@ -1852,6 +1882,58 @@ class PiperTTSNode(Node):
             f"backend={self.audio_backend}"
         )
         
+    def _native_tick(self, job, now):
+        """Advance one robot utterance without blocking the ROS executor."""
+        from action_msgs.msg import GoalStatus
+
+        try:
+            handle = job.get("native_handle")
+            if handle is None and job["native_goal"].done():
+                handle = job["native_goal"].result()
+                if not handle.accepted:
+                    self._native_fallback(job, "Robot rejected the speech request")
+                    return
+                job["native_handle"] = handle
+                job["native_result"] = handle.get_result_async()
+                self._publish_speech_status(
+                    decision_id=job["decision_id"], state=SPEECH_STARTED,
+                    detail=f"Speech accepted by {self.native_action}.",
+                )
+            if handle is not None and job["native_result"].done():
+                response = job["native_result"].result()
+                self.active_speech = self.audio_phase = None
+                if response.status == GoalStatus.STATUS_CANCELED:
+                    self._finish_canceled_speech(job, "Robot canceled speech.")
+                else:
+                    error = response.result.error_msg
+                    success = response.status == GoalStatus.STATUS_SUCCEEDED and not error
+                    self._finish_speech(job, success=success, detail=error or
+                                        f"Robot speech ended with status {response.status}.")
+                return
+            if (job["cancel_requested"] or now >= job["native_deadline"]) and handle is not None:
+                if "native_cancel" not in job:
+                    job["native_cancel"] = handle.cancel_goal_async()
+                    job["native_deadline"] = now + 3.0
+            if now < job["native_deadline"]:
+                return
+            raise TimeoutError("No robot speech acknowledgement")
+        except Exception as exc:
+            # An accepted or unanswered action may still be playing. Never replay it.
+            self.audio_output_uncertain = True
+            self.active_speech = self.audio_phase = None
+            self._finish_speech(job, success=False, detail=f"Robot speech unconfirmed: {exc}")
+
+    def _native_fallback(self, job, reason):
+        self.get_logger().warning(f"[TTS] {reason}; using {self.audio_backend}.")
+        self.active_speech = self.audio_phase = None
+        if job["cancel_requested"]:
+            self._finish_canceled_speech(job, reason)
+        elif self.runtime_ready and job["model"] is not None:
+            job["local_only"] = True
+            self.speech_queue.appendleft(job)
+        else:
+            self._finish_speech(job, success=False, detail=reason)
+
     def _audio_tick(self) -> None:
         """
         Advance the speech lifecycle.
@@ -1873,6 +1955,10 @@ class PiperTTSNode(Node):
         """
 
         now = time.monotonic()
+
+        if self.audio_phase == "NATIVE_TTS":
+            self._native_tick(self.active_speech, now)
+            return
 
         # =========================================================
         # 1. REMOTE PC FALLBACK
@@ -2010,7 +2096,7 @@ class PiperTTSNode(Node):
 
                 if phase == "PLAYBACK":
 
-                    if self.audio_backend == AUDIO_BACKEND_UNITREE:
+                    if self.audio_backend == AUDIO_BACKEND_UNITREE or job.get("unitree_active"):
 
                         confirmed = bool(
                             job.get("cancel_confirmed", False)
@@ -2045,7 +2131,7 @@ class PiperTTSNode(Node):
                             self._finish_canceled_speech(
                                 job,
                                 detail=(
-                                    "Local playback worker ended "
+                                    "Audio playback worker ended "
                                     "after cancellation."
                                 ),
                             )
@@ -2279,6 +2365,24 @@ class PiperTTSNode(Node):
                 self._generate_turn_cue_wav,
             )
 
+            return
+
+        if self.native_client is not None and not job.get("local_only"):
+            from tts_msgs.action import TTS
+
+            if not self.native_client.server_is_ready():
+                self._native_fallback(job, "Robot speech server unavailable")
+                return
+            locale = {"en": "en_US", "fr": "fr_FR", "es": "es_ES"}.get(job["language"], "")
+            try:
+                job["native_goal"] = self.native_client.send_goal_async(
+                    TTS.Goal(input=job["text"], locale=locale)
+                )
+            except Exception as exc:
+                self._native_fallback(job, f"Cannot send robot speech: {exc}")
+                return
+            job["native_deadline"] = now + 45.0
+            self.audio_phase = "NATIVE_TTS"
             return
 
         self.audio_phase = "SYNTHESIS"
@@ -2856,6 +2960,46 @@ class PiperTTSNode(Node):
         except Exception:
             pass
 
+    def _robot_player_ready(self):
+        # A diagnostic subscriber (ros2 topic echo, recorder) isn't a speaker.
+        if self.robot_pub is None or not self.robot_pub.get_subscription_count():
+            return False
+        return any(
+            info.node_name == self.robot_player
+            and info.topic_type == "audio_common_msgs/msg/AudioData"
+            for info in self.get_subscriptions_info_by_topic(self.robot_pub.topic_name)
+        )
+
+    def _stream_pcm(self, pcm, interrupted):
+        """Pace a fully rendered utterance with a bounded 120 ms playback lead."""
+        from audio_common_msgs.msg import AudioData
+        from rclpy.duration import Duration
+
+        per_second = self.robot_rate * 2
+        block = 2 * (self.robot_rate // 50)
+        start = time.monotonic()
+        end = start
+        for offset in range(0, len(pcm), block):
+            delay = end - 0.12 - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            if interrupted():
+                # Let already submitted audio drain before releasing the turn.
+                time.sleep(max(0, end - time.monotonic()))
+                return False, "Robot audio stream interrupted."
+            chunk = pcm[offset:offset + block]
+            msg = AudioData()
+            msg.data.frombytes(chunk)
+            self.robot_pub.publish(msg)
+            end = max(end, time.monotonic()) + len(chunk) / per_second
+
+        # DDS acknowledges delivery, not physical speaker completion.
+        delivered = self.robot_pub.wait_for_all_acked(Duration(seconds=0.5))
+        time.sleep(max(0, end - time.monotonic()))
+        if not delivered or not self._robot_player_ready():
+            return False, "Robot audio delivery unconfirmed; suppressing duplicate playback."
+        return True, f"PCM streamed to {self.robot_speaker} at {self.robot_rate} Hz."
+
     def _play_audio(self, wav_path: Path):
         """
         Route one audio transaction to its selected backend.
@@ -2895,6 +3039,24 @@ class PiperTTSNode(Node):
 
         if self.audio_backend == AUDIO_BACKEND_APLAY:
 
+            if self._robot_player_ready():
+                pcm = self._convert_wav_to_pcm(wav_path, self.robot_rate)
+                if pcm and self._robot_player_ready():
+                    return self._stream_pcm(
+                        pcm, lambda: self.tts_stopping or any(canceled_or_blocked())
+                    )
+            elif self.robot_speaker == "unitree":
+                interface = Path("/sys/class/net") / self.unitree_network_interface
+                if interface.is_dir() and self._initialize_unitree_backend():
+                    job = self.active_speech
+                    job["unitree_active"] = True
+                    success, detail = self._play_with_unitree(wav_path)
+                    if success or any(canceled_or_blocked()):
+                        return success, detail
+                    job["unitree_active"] = False
+
+            if self.robot_speaker != "disabled":
+                self.get_logger().warning("[TTS] Robot output unavailable; using PC speaker.")
             success = self._play_with_aplay(wav_path)
 
             canceled, blocked = canceled_or_blocked()
@@ -3168,7 +3330,7 @@ class PiperTTSNode(Node):
                     "Previous audio output remains unconfirmed.",
                 )
 
-        pcm_data = self._convert_wav_for_unitree(wav_path)
+        pcm_data = self._convert_wav_to_pcm(wav_path, UNITREE_SAMPLE_RATE_HZ)
 
         if not pcm_data:
             return False, "Unitree PCM conversion failed."
@@ -3454,18 +3616,12 @@ class PiperTTSNode(Node):
             except Exception:
                 pass
 
-    def _convert_wav_for_unitree(
+    def _convert_wav_to_pcm(
         self,
         wav_path: Path,
+        target_rate: int,
     ) -> Optional[bytes]:
-        """
-        Convert Piper WAV into Unitree-compatible PCM.
-
-        Output:
-            16000 Hz
-            mono
-            signed 16-bit PCM
-        """
+        """Convert a Piper WAV or cue into signed 16-bit mono PCM."""
 
         try:
             with wave.open(
@@ -3552,26 +3708,20 @@ class PiperTTSNode(Node):
                     UNITREE_SAMPLE_WIDTH_BYTES
                 )
 
-            # Resample to 16 kHz.
-            if (
-                sample_rate
-                != UNITREE_SAMPLE_RATE_HZ
-            ):
+            if sample_rate != target_rate:
                 pcm_data, _ = audioop.ratecv(
                     pcm_data,
                     sample_width,
                     channels,
                     sample_rate,
-                    UNITREE_SAMPLE_RATE_HZ,
+                    target_rate,
                     None,
                 )
 
-                sample_rate = (
-                    UNITREE_SAMPLE_RATE_HZ
-                )
+                sample_rate = target_rate
 
             self.get_logger().info(
-                "[TTS] Unitree PCM conversion: "
+                "[TTS] Robot PCM conversion: "
                 f"{original_format[0]} Hz/"
                 f"{original_format[1]} ch/"
                 f"{original_format[2] * 8} bit "
@@ -3660,6 +3810,10 @@ class PiperTTSNode(Node):
             return
 
         self.tts_stopping = True
+        if self.audio_phase == "NATIVE_TTS" and self.active_speech:
+            handle = self.active_speech.get("native_handle")
+            if handle is not None and rclpy.ok():
+                handle.cancel_goal_async()
 
         # ---------------------------------------------------------
         # 1. Stop periodic scheduling
@@ -3770,6 +3924,8 @@ class PiperTTSNode(Node):
 
             if phase == "PLAYBACK":
 
+                if job and job.get("unitree_active"):
+                    backend = AUDIO_BACKEND_UNITREE
                 if backend == AUDIO_BACKEND_UNITREE:
                     process = self.unitree_process
 

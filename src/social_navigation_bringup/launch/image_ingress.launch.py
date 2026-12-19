@@ -44,19 +44,15 @@ def generate_launch_description():
         parameters=[
             {
                 "enable_rgb": LaunchConfiguration("enable_rgb"),
+                "register_depth": LaunchConfiguration("register_depth"),
                 "enable_depth": LaunchConfiguration("enable_depth"),
                 "enable_camera_info": LaunchConfiguration(
                     "enable_camera_info"
                 ),
                 "rgb_input_topic": LaunchConfiguration("rgb_input_topic"),
-                "depth_input_topic": (
-                    "/camera/camera/"
-                    "aligned_depth_to_color/image_raw"
-                ),
-                "camera_info_input_topic": (
-                    "/camera/camera/"
-                    "aligned_depth_to_color/camera_info"
-                ),
+                "depth_input_topic": LaunchConfiguration("depth_input_topic"),
+                "camera_info_input_topic": LaunchConfiguration("camera_info_input_topic"),
+                "rgb_camera_info_input_topic": LaunchConfiguration("rgb_camera_info_input_topic"),
                 "rgb_output_topic": (
                     "/perception/ingress/color/image_raw"
                 ),
@@ -74,6 +70,18 @@ def generate_launch_description():
 
     return LaunchDescription(
         [
+            DeclareLaunchArgument(
+                "register_depth", default_value="false", choices=["true", "false"],
+            ),
+            DeclareLaunchArgument(
+                "depth_input_topic", default_value="/camera/camera/aligned_depth_to_color/image_raw",
+            ),
+            DeclareLaunchArgument(
+                "camera_info_input_topic", default_value="/camera/camera/aligned_depth_to_color/camera_info",
+            ),
+            DeclareLaunchArgument(
+                "rgb_camera_info_input_topic", default_value="/camera/camera/color/camera_info",
+            ),
             DeclareLaunchArgument(
                 "enable_rgb",
                 default_value="true",

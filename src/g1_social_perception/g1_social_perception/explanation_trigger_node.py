@@ -34,7 +34,7 @@ Important:
     social_navigation_decision_node.py.
 """
 
-from g1_social_common.navigation_states import (
+from g1_social_common import (
     is_inactive_navigation_state,
     is_navigating_state,
 )

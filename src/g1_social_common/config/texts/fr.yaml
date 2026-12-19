@@ -1,0 +1,48 @@
+passage: Puis-je passer ?
+confirm_allow: J’ai compris que je peux passer. Est-ce bien cela ?
+confirm_allow_left: J’ai compris que je peux passer par votre gauche. Est-ce bien cela ?
+confirm_allow_right: J’ai compris que je peux passer par votre droite. Est-ce bien cela ?
+navigation_initial_pose: J’ai reçu ma position initiale. Vous pouvez choisir votre destination sur la carte.
+navigation_goal_received: J’ai reçu votre destination. Je commence la navigation.
+navigation_goal_succeeded: Je suis arrivé à destination.
+navigation_goal_aborted: Je n’ai pas pu atteindre la destination. Veuillez choisir une nouvelle destination.
+navigation_goal_canceled: La navigation a été annulée.
+confirm_deny: J'ai compris que vous ne souhaitez pas que je passe. Est-ce bien cela ?
+alternative_left: Le passage précédent est difficile. Puis-je passer par votre gauche à la place ?
+alternative_right: Le passage précédent est difficile. Puis-je passer par votre droite à la place ?
+navigation_mode_n_a: Je passe en navigation au lidar.
+navigation_mode_n_b: Je passe en vérification visuelle.
+navigation_mode_n_c: Je passe en navigation sociale autonome.
+navigation_mode_n_d: Je passe en mode de négociation.
+navigation_reason_lidar_obstacle_on_path: Mon lidar a détecté un obstacle sur mon trajet.
+navigation_reason_persistent_spatial_match: Plusieurs observations confirment qu’une personne se trouve à cet endroit.
+navigation_reason_lidar_target_retired: J’ai perdu la trace de l’obstacle que je vérifiais.
+navigation_reason_insufficient_observation: Je n’ai plus assez d’observations pour évaluer le passage.
+navigation_reason_autonomous_search_exhausted: Je n’ai pas trouvé de détour. Je vais réévaluer le trajet.
+navigation_reason_only_passage_blocked: Une personne occupe le seul passage disponible.
+navigation_reason_second_detour_unavailable: Je n’ai pas trouvé de deuxième détour.
+navigation_reason_second_detour_blocked: Mon deuxième détour est lui aussi bloqué.
+navigation_reason_detour_blocked_by_new_person: Une autre personne occupe maintenant mon détour.
+navigation_reason_passage_blocked_by_group: Plusieurs personnes occupent le passage disponible.
+navigation_reason_untranslated: Le motif enregistré est {reason}.
+navigation_reason_negotiation_agreement: Un accord a été trouvé.
+navigation_reason_negotiation_refusal: La demande de passage a été refusée.
+navigation_reason_negotiation_cancelled: La négociation a été annulée.
+navigation_reason_negotiation_cancelled_because_of_misunderstanding: La négociation a été interrompue en raison d'une incompréhension.
+navigation_reason_negotiation_timeout: Aucune réponse n'a été reçue dans le délai prévu.
+navigation_reason_negotiation_technical_failure: Un problème technique a interrompu la négociation.
+post_refusal_renewal: "Je me souviens de votre refus. Après ces trois minutes d’attente, me permettez-vous de passer maintenant ?"
+post_refusal_detour: "Merci. Je respecte votre décision et je vais passer à côté."
+post_refusal_unresolved: Je ne peux pas encore confirmer que le passage est libre. Je vais chercher un autre trajet.
+navigation_reason_post_refusal_renewal: Le passage reste bloqué après le refus précédent.
+
+# --------------------------------------------------
+# OMS-08 — NEGOTIATED ADAPTATION
+# --------------------------------------------------
+
+adaptation_question: Je ne parviens pas à garantir un passage du côté demandé. M'autorisez-vous à rechercher un autre itinéraire sans contrainte directionnelle, en respectant votre espace personnel ?
+adaptation_allow: Merci pour votre accord. Je vais rechercher un autre itinéraire sans contrainte directionnelle, en respectant les distances de sécurité.
+adaptation_first_denial: J'ai compris votre décision. Je vais conserver notre accord et réévaluer le passage du côté demandé.
+adaptation_second_denial: Je respecte notre accord. Je reste arrêté et continue d'évaluer la disponibilité du passage du côté demandé.
+adaptation_no_response: Je suis désolé de vous avoir dérangé. Je vais rechercher un autre itinéraire en respectant votre espace personnel.
+adaptation_technical_failure: Je rencontre une difficulté de communication. Je vais rechercher un autre itinéraire en respectant les distances de sécurité.

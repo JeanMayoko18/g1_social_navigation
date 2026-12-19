@@ -3,12 +3,12 @@
 from typing import Optional
 
 from g1_social_msgs.msg import PathClearanceObservation
-from g1_navigation_coordination.navigation.resumption import (
+from g1_social_common import (
     Corridor,
     ResumeCheck,
     ResumeKey,
 )
-from g1_social_common.collaboration_states import (
+from g1_social_common import (
     STATE_REPLANNING,
     STATE_STOPPING_FOR_SOCIAL_CONFLICT,
 )
@@ -18,6 +18,7 @@ class ModeCPathResumeMixin:
 
     def _initialize_mode_c_path_resume(self):
         """Create one path observer for the modular collaborator."""
+        self.declare_parameter("post_refusal.silent_detour", False)
         min_duration = self.declare_parameter(
             "mode_c_resume.min_clear_duration_s", 0.5
         ).value
@@ -38,12 +39,16 @@ class ModeCPathResumeMixin:
         self._submitted_resume_key = None
         self._social_clear_binding = None
 
-        self._path_clearance_subscription = self.create_subscription(
-            PathClearanceObservation,
-            "/coordination/path_clearance",
-            self._on_mode_c_path_clearance,
-            10,
-        )
+        if self._coordination_enabled:
+            self._path_clearance_subscription = self.create_subscription(
+                PathClearanceObservation,
+                "/coordination/path_clearance",
+                self._on_mode_c_path_clearance,
+                10,
+            )
+        elif self.interaction == "dialogue":
+            from .fixed_observation import FixedRouteObserver
+            self._fixed_route_observer = FixedRouteObserver(self)
 
     def _mode_c_resume_key(self):
         """Identify the physical hold for the current coordinated encounter."""
@@ -51,6 +56,12 @@ class ModeCPathResumeMixin:
         if not hold_id:
             return None
 
+        if not self._coordination_enabled:
+            tx = self._refusal_transaction
+            if not tx or tx["scope"] != self._scope or tx["epoch"] != self._goal_epoch:
+                return None
+            return ResumeKey(session=self._scope[1], encounter=self._scope[2],
+                             goal=tx["goal"], hold=hold_id)
         state = self._mode_coordination.state
         return ResumeKey(
             session=state.supervisor_session_id,
@@ -190,29 +201,63 @@ class ModeCPathRecheck:
         *,
         now_ros_ns: int,
     ) -> None:
-        """Pass fresh observations from the active encounter to ResumeCheck."""
+        """Adapt coordinated ROS observations to the shared check."""
+
         key = self._check.key
+
         if key is None or msg.encounter_id != key.encounter:
             return
 
-        stamp_ns = msg.stamp.sec * 1_000_000_000 + msg.stamp.nanosec
-        if stamp_ns <= self._opened_ns or stamp_ns <= self._check.latest_ns:
+        stamp_ns = (
+            msg.stamp.sec * 1_000_000_000
+            + msg.stamp.nanosec
+        )
+
+        if msg.state == PathClearanceObservation.BLOCKED:
+            state = Corridor.BLOCKED
+
+        elif msg.state == PathClearanceObservation.CLEAR:
+            state = Corridor.CLEAR
+
+        else:
+            state = Corridor.UNKNOWN
+
+        self.fixed_encounter_observe(
+            key,
+            stamp_ns=stamp_ns,
+            state=state,
+            now_ros_ns=now_ros_ns,
+        )
+
+    def fixed_encounter_observe(
+        self,
+        key: ResumeKey,
+        *,
+        stamp_ns: int,
+        state: Corridor,
+        now_ros_ns: int,
+    ) -> None:
+        """Feed corridor evidence independently of its ROS adapter."""
+
+        if key != self._check.key:
             return
 
-        # A future observation cannot establish an ordered acquisition.
-        # Discard this review rather than advancing its timestamp.
+        if (
+            stamp_ns <= self._opened_ns
+            or stamp_ns <= self._check.latest_ns
+        ):
+            return
+
+        # Preserve the existing future-timestamp policy.
         if stamp_ns > now_ros_ns:
             self.reset()
             return
 
-        if msg.state == PathClearanceObservation.BLOCKED:
-            state = Corridor.BLOCKED
-        elif msg.state == PathClearanceObservation.CLEAR:
-            state = Corridor.CLEAR
-        else:
-            state = Corridor.UNKNOWN
-
-        self._check.observe(key, stamp_ns, state)
+        self._check.observe(
+            key,
+            stamp_ns,
+            state,
+        )
 
     def ready(
         self,

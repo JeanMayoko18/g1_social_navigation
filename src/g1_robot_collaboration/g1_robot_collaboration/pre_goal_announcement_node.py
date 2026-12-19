@@ -25,12 +25,14 @@ class PreGoalAnnouncementNode(Node):
 
         self.declare_parameter("language", "en")
         self.declare_parameter("cooldown_sec", 35.0)
+        self.declare_parameter("greeting_rearm_sec", 120.0)
         self.declare_parameter("max_event_age_sec", 2.0)
 
         # Local state owned by this node.
         self._goal_id = ""
         self._nav_state_received = False
         self._seen = {}
+        self._greeted_until = {}
         self._last_announcement_at = float("-inf")
 
         self._speech_id = ""
@@ -206,8 +208,6 @@ class PreGoalAnnouncementNode(Node):
 
         # Multiple observations of the same person share this greeting key.
         key = (producer, episode, tracking, person)
-        if key in self._seen:
-            return
 
         # --------------------------------------------------
         # OBSERVATION FRESHNESS
@@ -227,6 +227,13 @@ class PreGoalAnnouncementNode(Node):
 
         now = time.monotonic()
         cooldown = float(self.get_parameter("cooldown_sec").value)
+        rearm = float(self.get_parameter("greeting_rearm_sec").value)
+        identity = (tracking, person)
+        # A new episode can start while the same person is still nearby.
+        # Refresh the quiet period even for already greeted episodes.
+        if key in self._seen or now < self._greeted_until.get(identity, 0.0):
+            self._greeted_until[identity] = now + rearm
+            return
 
         # A suppressed observation can be reconsidered on a later decision.
         # Only _publish_greeting() records a greeting attempt in _seen.
@@ -239,6 +246,7 @@ class PreGoalAnnouncementNode(Node):
             now,
             distance=msg.person_distance,
         )
+        self._greeted_until[identity] = now + rearm
 
     # --------------------------------------------------
     # GREETING CONSTRUCTION
@@ -436,6 +444,10 @@ class PreGoalAnnouncementNode(Node):
         """Cancel a stale speech transaction and retain episode greeting history."""
 
         now = time.monotonic()
+        self._greeted_until = {
+            identity: deadline for identity, deadline in self._greeted_until.items()
+            if deadline > now
+        }
 
         if (
             self._speech_id

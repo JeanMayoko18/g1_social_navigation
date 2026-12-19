@@ -384,6 +384,12 @@ class GateTransactionsMixin:
         ):
             return None
 
+        if not self._coordination_enabled:
+            tx = self._refusal_transaction
+            if tx and tx["scope"] == scope and tx["goal"] == goal_id and tx["hold"] == request_id:
+                return request_id
+            return None
+
         state = self._mode_coordination.state
         if state is None or state.mode != "N-C":
             return None
@@ -431,6 +437,7 @@ class GateTransactionsMixin:
         if goal_id != self.active_navigation_goal_id:
             return
 
+        
         if action == "GOAL_READY" and status == "READY":
             self.gate_ready_goal_id = goal_id
             return
@@ -652,15 +659,32 @@ class ProtectedGateTransactionsMixin:
     # --------------------------------------------------
 
     def _on_gate_command_result(self, msg):
-        """Reconcile a Gate result with its goal, command and social hold."""
+        """Reconcile a Gate result with its exact transaction owner."""
+
         data = self._json(msg, "navigation_goal_gate")
+
         if data is None:
             return
 
-        goal_id = str(data.get("navigation_goal_id") or "").strip()
-        action = str(data.get("action") or "").strip().upper()
-        status = str(data.get("status") or "").strip().upper()
-        request_id = str(data.get("request_id") or "").strip()
+        goal_id = str(
+            data.get("navigation_goal_id") or ""
+        ).strip()
+
+        action = str(
+            data.get("action") or ""
+        ).strip().upper()
+
+        status = str(
+            data.get("status") or ""
+        ).strip().upper()
+
+        request_id = str(
+            data.get("request_id") or ""
+        ).strip()
+
+        # --------------------------------------------------
+        # GOAL IDENTITY
+        # --------------------------------------------------
 
         if action == "GOAL_READY" and status == "READY" and goal_id:
             self._ready_goals.add(goal_id)
@@ -668,11 +692,60 @@ class ProtectedGateTransactionsMixin:
         if goal_id != self.active_navigation_goal_id:
             return
 
+        tx = self._refusal_transaction
+        if (tx and tx["goal"] == goal_id and tx["scope"] == self._scope
+                and action == "WAIT" and request_id == tx.get("hold") and status == "HOLD_CONFIRMED"):
+            self._record_confirmed_social_hold(goal_id, request_id)
+            self.nav2_cancel_confirmed = True
+            return
+
+        if tx and action == "START" and request_id and tx.get("submitted") == request_id:
+            if status in {"EXPIRED", "REJECTED"}:
+                self._control = None
+                self._nav_phase = "SOCIAL_DENIED"
+                tx["failed_path"] = tx.pop("submitted_path", "")
+                tx["submitted"] = None
+                if tx["recovery_until"] is None:
+                    tx["recovery_until"] = time.monotonic() + self.planning_reconciliation_timeout_sec
+                return
+            if status == "ACCEPTED":
+                tx["accepted_ns"] = self.get_clock().now().nanoseconds
+
         if action == "GOAL_READY" and status == "READY":
             self.gate_ready_goal_id = goal_id
             return
 
+        # --------------------------------------------------
+        # TERMINAL TRANSACTION
+        # --------------------------------------------------
+
+        terminal = self.pending_terminal_stop
+
+        if (
+            terminal is not None
+            and terminal["goal_id"] == goal_id
+        ):
+            if (
+                action == "STOP"
+                and request_id
+                and request_id == terminal["request_id"]
+            ):
+                self.get_logger().info(
+                    "[TERMINAL STOP] Gate result | "
+                    f"goal={goal_id} | "
+                    f"request={request_id} | "
+                    f"status={status}"
+                )
+
+            # Only public terminal feedback releases ownership.
+            return
+
+        # --------------------------------------------------
+        # ORDINARY CONTROL TRANSACTION
+        # --------------------------------------------------
+
         pending = self._control
+
         matches_pending = bool(
             pending is not None
             and pending["goal"] == goal_id
@@ -680,8 +753,6 @@ class ProtectedGateTransactionsMixin:
             and pending["request_id"] == request_id
         )
 
-        # The initial social hold has its own request ID. Its confirmation
-        # can arrive while no general control transaction is pending.
         social_hold_confirmed = bool(
             not self._released
             and action == "WAIT"
@@ -692,7 +763,11 @@ class ProtectedGateTransactionsMixin:
         )
 
         if social_hold_confirmed:
-            self._record_confirmed_social_hold(goal_id, request_id)
+            self._record_confirmed_social_hold(
+                goal_id,
+                request_id,
+            )
+
             self.nav2_cancel_confirmed = True
 
             if matches_pending:
@@ -704,9 +779,16 @@ class ProtectedGateTransactionsMixin:
         if not matches_pending:
             return
 
+        # --------------------------------------------------
+        # CONTROL FAILURE
+        # --------------------------------------------------
+
         if status in {"REJECTED", "EXPIRED"}:
             self._control = None
-            failure = "GATE_" + str(data.get("reason") or status).strip().upper()
+
+            failure = "GATE_" + str(
+                data.get("reason") or status
+            ).strip().upper()
 
             if self._nav_phase.startswith("DIRECT_NAV2_"):
                 self._fail_direct_nav2_handoff(failure)
@@ -721,6 +803,10 @@ class ProtectedGateTransactionsMixin:
 
             self._retry(failure)
             return
+
+        # --------------------------------------------------
+        # WAIT CONFIRMATION
+        # --------------------------------------------------
 
         if action == "WAIT":
             if status != "HOLD_CONFIRMED":
@@ -744,6 +830,10 @@ class ProtectedGateTransactionsMixin:
             self._nav_phase = "DIRECT_NAV2_BLOCKED"
             return
 
+        # --------------------------------------------------
+        # REPLAN CONFIRMATION
+        # --------------------------------------------------
+
         if action == "REPLAN":
             if status != "HOLD_CONFIRMED":
                 return
@@ -760,22 +850,34 @@ class ProtectedGateTransactionsMixin:
 
             return
 
+        # --------------------------------------------------
+        # START CONFIRMATION
+        # --------------------------------------------------
+
         if action == "START":
             if status != "ACCEPTED":
                 return
 
             encounter_id = pending.get("encounter_id")
-            direct_start = self._nav_phase == "DIRECT_NAV2_START_PENDING"
+
+            direct_start = (
+                self._nav_phase == "DIRECT_NAV2_START_PENDING"
+            )
+
             self._accepted_mode_c_start = None
 
-            # Bind the acknowledgement to the active N-C encounter.
-            # Physical execution is confirmed by subsequent navigation feedback.
-            if direct_start and encounter_id and self._episode_mode == "C":
+            if (
+                direct_start
+                and encounter_id
+                and self._episode_mode == "C"
+            ):
                 state = self._mode_coordination.state
+
                 if (
                     state is not None
                     and state.mode == "N-C"
-                    and encounter_id == self._current_coordinated_encounter_id()
+                    and encounter_id
+                        == self._current_coordinated_encounter_id()
                 ):
                     self._accepted_mode_c_start = (
                         goal_id,
@@ -787,8 +889,11 @@ class ProtectedGateTransactionsMixin:
             self._control = None
             self.initial_start_authorized_goal_id = goal_id
             self._execution_sent_at = time.monotonic()
+
             self._nav_phase = (
-                "DIRECT_NAV2_STARTING" if direct_start else "STARTING"
+                "DIRECT_NAV2_STARTING"
+                if direct_start
+                else "STARTING"
             )
 
             self.get_logger().info(
@@ -798,10 +903,14 @@ class ProtectedGateTransactionsMixin:
                 f"encounter={encounter_id or 'unbound'} | "
                 "physical_execution_confirmed=False"
             )
+
             return
+
+        # --------------------------------------------------
+        # ORDINARY STOP ACKNOWLEDGEMENT
+        # --------------------------------------------------
 
         if action == "STOP" and status == "ACCEPTED":
             self._control = None
             return
-
         

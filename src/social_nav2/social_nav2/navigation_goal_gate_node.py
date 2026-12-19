@@ -94,6 +94,10 @@ from g1_social_msgs.msg import (
     DirectionalConstraintStatus,
     
 )
+from g1_social_common import (
+    PUBLIC_TERMINAL_EVIDENCE_TOPIC,
+    classify_terminal_cleanup_report,
+)
 
 
 from g1_qos_manager.profiles import reliable_qos
@@ -529,6 +533,7 @@ class NavigationGoalGateNode(Node):
 
         # goal_id -> most recently acknowledged hold request_id
         self.confirmed_hold_requests = {}
+        self.refusal_holds = {}
         # Reject out-of-order control commands for each public goal.
         self.last_control_stamp_ns = {}
 
@@ -646,6 +651,39 @@ class NavigationGoalGateNode(Node):
             reliable_qos(depth=20),
         )
 
+        # ================================================================
+        # TERMINAL CLEANUP DIAGNOSTICS
+        # ================================================================
+
+        self._cleanup_gate_session = uuid.uuid4().hex
+        self._public_terminal_events = {}
+        self._public_context_stamps = {}
+        self._public_terminal_pub = self.create_publisher(
+            String, PUBLIC_TERMINAL_EVIDENCE_TOPIC, state_qos,
+        )
+
+        self._cleanup_report_lock = threading.Lock()
+
+        self._cleanup_query = None
+        self._cleanup_report = None
+
+        self.terminal_cleanup_query_pub = (
+            self.create_publisher(
+                String,
+                "/social_navigation/terminal_cleanup_query",
+                reliable_qos(depth=10),
+            )
+        )
+
+        self.terminal_cleanup_report_sub = (
+            self.create_subscription(
+                String,
+                "/social_navigation/terminal_cleanup_report",
+                self._terminal_cleanup_report_callback,
+                reliable_qos(depth=10),
+                callback_group=self.callback_group,
+            )
+        )
 
         # ================================================================
         # DIRECTIONAL NAVIGATION INITIALIZATION
@@ -719,7 +757,7 @@ class NavigationGoalGateNode(Node):
     # NAVIGATION GOAL / CANDIDATE TRAJECTORY CONTEXT
     # ====================================================================
     
-    def _mode_c_candidate_valid_locked(self, goal_id, path_id):
+    def _mode_c_candidate_valid_locked(self, goal_id, path_id, *, after_refusal=False):
         """Verify exact, fresh, unconstrained planning evidence for one public goal."""
         handle = self.public_navigation_goals.get(goal_id)
 
@@ -736,6 +774,13 @@ class NavigationGoalGateNode(Node):
 
         validation = self.social_validation_cache.get(path_id)
 
+        if after_refusal and candidate is not None and not (
+            candidate.path_id == path_id
+            and candidate.request_id.startswith("MODE_C_DETOUR_")
+            and validation is not None and validation.path_id == path_id
+        ):
+            return False
+
         if candidate is None or validation is None:
             return False
 
@@ -743,7 +788,7 @@ class NavigationGoalGateNode(Node):
             str(candidate.navigation_goal_id or "").strip() != goal_id
             or str(
                 candidate.generation_reason or ""
-            ).strip().upper() != "REPLAN"
+            ).strip().upper() != ("ALTERNATIVE" if after_refusal else "REPLAN")
             or not candidate.path.poses
             or str(
                 validation.validation or ""
@@ -886,6 +931,10 @@ class NavigationGoalGateNode(Node):
             context_goal
         )
 
+        with self.navigation_state_lock:
+            self._public_context_stamps[goal_id] = (
+                context_stamp.sec * 1_000_000_000 + context_stamp.nanosec
+            )
         self.navigation_goal_context_publisher.publish(
             msg
         )
@@ -1479,7 +1528,7 @@ class NavigationGoalGateNode(Node):
             action != "START"
             or not bool(msg.navigation_authorized)
             or not goal_id
-            or path_id
+            or (bool(path_id) != (msg.reason == "POST_REFUSAL_VALIDATED_DETOUR"))
         ):
             return None
 
@@ -1508,12 +1557,24 @@ class NavigationGoalGateNode(Node):
         mode_c = reason == "AUTONOMOUS_MODE_C_NAV2_HANDOFF"
         mode_d = reason == "CONFIRMED_PASSAGE_NAV2_HANDOFF"
 
-        if mode_c:
+        if path_id:
+            hold = self.refusal_holds.get(goal_id)
+            if (
+                hold is None
+                or hold != (msg.refusal_hold_id, msg.person_id)
+                or not msg.refusal_hold_id
+                or self.confirmed_hold_requests.get(goal_id) != msg.refusal_hold_id
+                or intent != "DENY_PASSAGE"
+                or not self._mode_c_candidate_valid_locked(goal_id, path_id, after_refusal=True)
+            ):
+                return None
+
+        if mode_c or path_id:
             if (
                 outcome != "NAVIGATION_TRANSACTION"
                 or bool(msg.requires_replan)
                 or direction != "NONE"
-                or intent != "UNKNOWN"
+                or intent != ("DENY_PASSAGE" if path_id else "UNKNOWN")
             ):
                 return None
 
@@ -1598,8 +1659,7 @@ class NavigationGoalGateNode(Node):
         stamp, path_id = source
 
         if (
-            path_id
-            or self.authorization_actions.get(goal_id) != "START"
+            self.authorization_actions.get(goal_id) != "START"
             or not self.navigation_control_requests.get(goal_id)
         ):
             return False
@@ -1609,6 +1669,13 @@ class NavigationGoalGateNode(Node):
             < self.execution_authorization_max_age_sec
         ):
             return False
+
+        if path_id:
+            hold = self.refusal_holds.get(goal_id)
+            return bool(
+                hold and self.confirmed_hold_requests.get(goal_id) == hold[0]
+                and self._mode_c_candidate_valid_locked(goal_id, path_id, after_refusal=True)
+            )
 
         if goal_id in self.goals_with_social_hold:
             return bool(
@@ -1686,7 +1753,7 @@ class NavigationGoalGateNode(Node):
             ):
                 result_reason = "OUT_OF_ORDER_CONTROL_COMMAND"
 
-            elif path_id:
+            elif path_id and (action != "START" or msg.reason != "POST_REFUSAL_VALIDATED_DETOUR"):
                 result_reason = "UNEXPECTED_PATH_ID"
 
             else:
@@ -1706,6 +1773,11 @@ class NavigationGoalGateNode(Node):
                     self.authorization_actions.pop(goal_id, None)
                     self.authorization_sources.pop(goal_id, None)
 
+                    if (action == "WAIT" and reason_code == "HUMAN_DENIED_PASSAGE"
+                            and msg.person_id and msg.human_intent == "DENY_PASSAGE"):
+                        self.refusal_holds[goal_id] = (request_id, msg.person_id)
+                    else:
+                        self.refusal_holds.pop(goal_id, None)
                     self.goals_with_social_hold.add(goal_id)
                     self.navigation_control_requests[goal_id] = (
                         request_id
@@ -1796,6 +1868,7 @@ class NavigationGoalGateNode(Node):
                     )
 
                     direct = reason_code in {
+                        "POST_REFUSAL_VALIDATED_DETOUR",
                         "CONFIRMED_PASSAGE_NAV2_HANDOFF",
                         "AUTONOMOUS_MODE_C_NAV2_HANDOFF",
                     }
@@ -1849,10 +1922,13 @@ class NavigationGoalGateNode(Node):
 
                         self.authorization_sources[goal_id] = (
                             msg.header.stamp,
-                            "",
+                            path_id,
                         )
 
                         self.authorization_actions[goal_id] = "START"
+                        if path_id:
+                            with self.trajectory_lock:
+                                self.authorized_resume_path_ids[goal_id] = path_id
 
                         direction = str(
                             msg.directional_constraint or "NONE"
@@ -1911,6 +1987,7 @@ class NavigationGoalGateNode(Node):
         internal_uuid,
         resume_path_id="",
         feedback_callback=None,
+        expected_command=None,
     ):
         """
         Submit an exact START under Gate ownership.
@@ -1925,10 +2002,8 @@ class NavigationGoalGateNode(Node):
         Missing D BT configuration:
             Keep public G in WAIT and report failure.
         """
-        if (
-            resume_path_id
-            or client is not self.internal_action_client
-        ):
+        expected_client = self.follow_path_action_client if resume_path_id else self.internal_action_client
+        if client is not expected_client:
             return None
 
         configuration_error = ""
@@ -1972,7 +2047,7 @@ class NavigationGoalGateNode(Node):
                 "",
             )
 
-            if not command_id:
+            if not command_id or (expected_command is not None and command_id != expected_command):
                 return None
 
             if (
@@ -1990,11 +2065,18 @@ class NavigationGoalGateNode(Node):
                     self.authorized_resume_path_ids.get(
                         public_goal_id, ""
                     )
+                    != resume_path_id
                     or self.pending_resume_path_ids.get(
                         public_goal_id, ""
                     )
                 ):
                     return None
+
+            if resume_path_id:
+                with self.trajectory_lock:
+                    candidate = self.candidate_trajectories.get(resume_path_id)
+                    if candidate is None or goal.path != candidate.path:
+                        return None
 
             with self.directional_lock:
                 mode_d = (
@@ -2552,7 +2634,110 @@ class NavigationGoalGateNode(Node):
         if expired_goals:
             self._publish_navigation_state()
 
+    # ====================================================================
+    # TERMINAL CLEANUP DIAGNOSTICS
+    # ====================================================================
 
+    def _query_terminal_cleanup_report(self, goal_id):
+        """Send a diagnostic query without changing goal ownership."""
+
+        if not isinstance(goal_id, str) or not goal_id.strip():
+            return None
+
+        query = {
+            "gate_session": self._cleanup_gate_session,
+            "goal_id": goal_id.strip(),
+            "query_id": uuid.uuid4().hex,
+        }
+
+        with self._cleanup_report_lock:
+            self._cleanup_query = query
+            self._cleanup_report = None
+
+        self.terminal_cleanup_query_pub.publish(
+            String(
+                data=json.dumps(
+                    query,
+                    separators=(",", ":"),
+                )
+            )
+        )
+
+        return query["query_id"]
+
+    # --------------------------------------------------------------------
+    # TERMINAL CLEANUP REPORT CALLBACK
+    # --------------------------------------------------------------------
+
+    def _terminal_cleanup_report_callback(self, msg):
+        """Classify reports and retain conflicting diagnostic evidence."""
+
+        try:
+            report = json.loads(msg.data)
+
+        except (TypeError, ValueError):
+            return
+
+        with self._cleanup_report_lock:
+            query = self._cleanup_query
+
+            if query is None or not isinstance(report, dict):
+                return
+
+            # Require exact transaction correlation.
+            if any(
+                report.get(field) != query[field]
+                for field in (
+                    "gate_session",
+                    "goal_id",
+                    "query_id",
+                )
+            ):
+                return
+
+            result = classify_terminal_cleanup_report(
+                query,
+                report,
+            )
+
+            previous = self._cleanup_report
+
+            # First report for the current query.
+            if previous is None:
+                self._cleanup_report = {
+                    "classification": result,
+                    "report": report,
+                }
+
+            else:
+
+                # Preserve the first detected ambiguity.
+                if "conflicting_report" in previous:
+                    return
+
+                # Identical reports are idempotent.
+                if (
+                    previous["classification"] == result
+                    and previous["report"] == report
+                ):
+                    return
+
+                # Different reports cannot be ordered reliably
+                # without an explicit production sequence.
+                result = "INCOMPLETE"
+
+                self._cleanup_report = {
+                    "classification": result,
+                    "report": previous["report"],
+                    "conflicting_report": report,
+                    "reason": "CONFLICTING_REPORTS",
+                }
+
+        self.get_logger().info(
+            "[TERMINAL CLEANUP DIAGNOSTIC] "
+            f"goal={query['goal_id']} | result={result}"
+        )
+         
     def _publish_gate_command_result(
         self,
         *,
@@ -3589,6 +3774,7 @@ class NavigationGoalGateNode(Node):
                     goal_id, None
                 )
 
+                self.refusal_holds.pop(goal_id, None)
                 self.confirmed_hold_requests.pop(
                     goal_id, None
                 )
@@ -3653,8 +3839,24 @@ class NavigationGoalGateNode(Node):
 
                 self.last_navigation_goal_id = goal_id
                 self.last_navigation_state = terminal_state
+                context_ns = self._public_context_stamps.pop(goal_id, None)
+                if terminal_state in terminal_states.values() and context_ns is not None:
+                    self._publish_public_terminal_locked(goal_id, context_ns, terminal_state)
 
             self._publish_navigation_state()
+
+    def _publish_public_terminal_locked(self, goal_id, context_ns, state):
+        """Publish the complete terminal ledger of this Gate session in order."""
+        events = self._public_terminal_events
+        if goal_id not in events:
+            events[goal_id] = dict(
+                session=self._cleanup_gate_session, sequence=len(events) + 1,
+                goal=goal_id, state=state, context_ns=context_ns,
+                terminal_ns=self.get_clock().now().nanoseconds,
+            )
+        payload = dict(version=1, session=self._cleanup_gate_session,
+                       watermark=len(events), events=list(events.values()))
+        self._public_terminal_pub.publish(String(data=json.dumps(payload)))
 
     def _set_navigation_phase(
         self,
@@ -4546,6 +4748,7 @@ class NavigationGoalGateNode(Node):
                     continue
 
                 with self.trajectory_lock:
+                    selected_command = self.navigation_control_requests.get(public_goal_id)
                     resume_path_id = (
                         self.authorized_resume_path_ids.get(
                             public_goal_id,
@@ -4592,6 +4795,12 @@ class NavigationGoalGateNode(Node):
                 )
                 server_available = False
 
+            if not server_available and use_follow_path:
+                with self.navigation_state_lock:
+                    if self.navigation_control_requests.get(public_goal_id) == selected_command:
+                        self._expire_resume_authorization_locked(public_goal_id)
+                continue
+
             if not server_available:
                 if self._get_navigation_control_state(
                     public_goal_id
@@ -4616,10 +4825,7 @@ class NavigationGoalGateNode(Node):
                     candidate.path
                 )
 
-                goal.path.header.stamp = stamp
-
-                for pose in goal.path.poses:
-                    pose.header.stamp = stamp
+                # Preserve the exact validated candidate through final authorization.
 
                 feedback_callback = None
 
@@ -4654,6 +4860,7 @@ class NavigationGoalGateNode(Node):
                         internal_uuid,
                         resume_path_id=resume_path_id,
                         feedback_callback=feedback_callback,
+                        expected_command=selected_command,
                     )
                 )
 
@@ -4834,7 +5041,7 @@ class NavigationGoalGateNode(Node):
                     ) == sending_command_id
                     and self.authorization_actions.get(
                         public_goal_id
-                    ) == ("RESUME" if use_follow_path else "START")
+                    ) == "START"
                     and current_authorized_path == resume_path_id
                     #and time.monotonic() - submission_started_at
                     #< self.execution_authorization_max_age_sec
@@ -5082,6 +5289,9 @@ class NavigationGoalGateNode(Node):
                 )
 
             status = int(wrapped.status)
+            if status == GoalStatus.STATUS_SUCCEEDED:
+                arrival_start_ns = self.get_clock().now().nanoseconds
+                arrival_deadline = time.monotonic() + 2.0
 
             if status not in terminal_statuses:
                 return quarantine(
@@ -5157,6 +5367,16 @@ class NavigationGoalGateNode(Node):
             ):
                 continue
 
+            if status == GoalStatus.STATUS_SUCCEEDED:
+                completed = self._finish_arrival(
+                    public_goal_handle, public_goal_id, public_result,
+                    sending_command_id, arrival_start_ns, arrival_deadline,
+                )
+                if completed is None:
+                    # Control changed while checking the completed attempt.
+                    continue
+                return completed
+
             return finish(
                 status,
                 public_result,
@@ -5172,125 +5392,81 @@ class NavigationGoalGateNode(Node):
             reason="ROS_SHUTDOWN",
         )
            
-    def _verify_goal_reached(
-        self,
-        public_goal_handle,
-        public_goal_id: str,
-    ):
-        """
-        Corroborate a genuine internal Nav2 SUCCEEDED result.
-
-        Nav2 remains responsible for its goal checker,
-        including orientation.
-
-        The Gate independently checks the final XY position
-        with a small verification margin to accommodate
-        measurement differences.
-
-        Returns:
-            (True, distance): arrival corroborated
-            (False, distance): position outside tolerance
-            (None, None): position cannot be verified
-        """
-        goal_pose = public_goal_handle.request.pose
-
-        goal_frame = str(
-            goal_pose.header.frame_id or ""
-        ).strip()
-
-        if not goal_frame:
-            self.get_logger().error(
-                "[GOAL GATE] "
-                f"SUCCESS_VERIFICATION_FAILED={public_goal_id} | "
-                "REASON=GOAL_FRAME_EMPTY"
-            )
+    def _verify_goal_reached(self, handle, goal_id, command_id, start_ns, deadline):
+        """Check new XY observations within the monotonic arrival window."""
+        pose = handle.request.pose
+        frame = pose.header.frame_id.strip()
+        gx, gy = pose.pose.position.x, pose.pose.position.y
+        tolerance = self.goal_success_position_tolerance_m + 0.05
+        if not frame or not all(math.isfinite(v) for v in (gx, gy, tolerance)):
             return None, None
 
-        try:
-            transform = self.tf_buffer.lookup_transform(
-                goal_frame,
-                "base_footprint",
-                Time(),
+        last_stamp = -1
+        last_seen = None
+        distance = None
+        outside_count = 0
+
+        while rclpy.ok() and time.monotonic() < deadline:
+            # Release the control lock before looking up TF or waiting.
+            with self.navigation_state_lock:
+                if (handle.is_cancel_requested
+                        or self.navigation_control_states.get(goal_id) != self.CONTROL_RUNNING
+                        or self.navigation_control_requests.get(goal_id) != command_id):
+                    return None, None
+
+            try:
+                tf = self.tf_buffer.lookup_transform(frame, "base_footprint", Time())
+            except Exception:
+                tf = None
+
+            if tf is not None:
+                stamp = tf.header.stamp
+                ns = stamp.sec * 1_000_000_000 + stamp.nanosec
+                now_ns = self.get_clock().now().nanoseconds
+                xy = tf.transform.translation
+                d = math.hypot(gx - xy.x, gy - xy.y)
+                observed_at = time.monotonic()
+                if (observed_at < deadline and ns > 0 and ns >= start_ns
+                        and 0 <= now_ns - ns <= 500_000_000
+                        and ns > last_stamp and math.isfinite(d)):
+                    if d <= tolerance:
+                        return True, d
+                    outside_count += 1
+                    last_stamp, last_seen, distance = ns, observed_at, d
+
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(0.05, remaining))
+
+        # Repeated reads of one stamp count once, even with frozen ROS time.
+        age_ns = self.get_clock().now().nanoseconds - last_stamp
+        if (rclpy.ok() and outside_count >= 2 and 0 <= age_ns <= 500_000_000
+                and time.monotonic() - last_seen <= 0.5):
+            return False, distance
+        return None, None
+
+    def _finish_arrival(self, handle, goal_id, result, command_id, start_ns, deadline):
+        """Commit the verified result only while the same attempt owns control."""
+        reached, distance = self._verify_goal_reached(
+            handle, goal_id, command_id, start_ns, deadline,
+        )
+        with self.navigation_state_lock:
+            control = self.navigation_control_states.get(goal_id)
+            if handle.is_cancel_requested or control == self.CONTROL_STOPPING:
+                return self._finish_navigation(handle, goal_id, GoalStatus.STATUS_CANCELED, result)
+            if (control != self.CONTROL_RUNNING
+                    or self.navigation_control_requests.get(goal_id) != command_id):
+                return None
+            if reached is True:
+                return self._finish_navigation(
+                    handle, goal_id, GoalStatus.STATUS_SUCCEEDED, result,
+                    verified_distance=distance,
+                )
+            reason = "POSITION_OUTSIDE_TOLERANCE" if reached is False else "ARRIVAL_UNVERIFIABLE"
+            return self._finish_navigation(
+                handle, goal_id, GoalStatus.STATUS_ABORTED, result, termination_reason=reason,
             )
 
-        except Exception as exc:
-            self.get_logger().error(
-                "[GOAL GATE] "
-                f"SUCCESS_VERIFICATION_FAILED={public_goal_id} | "
-                f"TF={goal_frame}->base_footprint | "
-                f"ERROR={exc}"
-            )
-            return None, None
-
-        robot_x = float(
-            transform.transform.translation.x
-        )
-        robot_y = float(
-            transform.transform.translation.y
-        )
-
-        goal_x = float(
-            goal_pose.pose.position.x
-        )
-        goal_y = float(
-            goal_pose.pose.position.y
-        )
-
-        values = (
-            robot_x,
-            robot_y,
-            goal_x,
-            goal_y,
-        )
-
-        if not all(
-            math.isfinite(value)
-            for value in values
-        ):
-            self.get_logger().error(
-                "[GOAL GATE] "
-                f"SUCCESS_VERIFICATION_FAILED={public_goal_id} | "
-                "REASON=NON_FINITE_POSITION"
-            )
-            return None, None
-
-        distance = math.hypot(
-            goal_x - robot_x,
-            goal_y - robot_y,
-        )
-
-        # The configured value remains the nominal target.
-        nominal_tolerance = float(
-            self.goal_success_position_tolerance_m
-        )
-
-        # Additional corroboration margin, applied only
-        # after Nav2 has returned an actual SUCCEEDED.
-        verification_margin_m = 0.05
-
-        effective_tolerance = (
-            nominal_tolerance
-            + verification_margin_m
-        )
-
-        reached = (
-            distance <= effective_tolerance
-        )
-
-        self.get_logger().info(
-            "[GOAL GATE] "
-            f"SUCCESS_VERIFICATION={public_goal_id} | "
-            f"ROBOT=({robot_x:.3f},{robot_y:.3f}) | "
-            f"GOAL=({goal_x:.3f},{goal_y:.3f}) | "
-            f"DISTANCE={distance:.3f} | "
-            f"NOMINAL_TOLERANCE={nominal_tolerance:.3f} | "
-            f"VERIFICATION_MARGIN={verification_margin_m:.3f} | "
-            f"TOLERANCE={effective_tolerance:.3f} | "
-            f"REACHED={reached}"
-        )
-
-        return reached, distance
-               
     def _finish_navigation(
         self,
         public_goal_handle,
@@ -5299,13 +5475,14 @@ class NavigationGoalGateNode(Node):
         result=None,
         *,
         termination_reason=None,
+        verified_distance=None,
     ) -> NavigateToPose.Result:
         """
         Complete the public NavigateToPose action.
 
         WAIT never calls this method while the public goal remains active.
 
-        STOP maps to CANCELED.
+        A collaborative terminal STOP maps to ABORTED.
 
         Nav2 ABORTED maps to ABORTED.
 
@@ -5347,84 +5524,17 @@ class NavigationGoalGateNode(Node):
 
         if status == GoalStatus.STATUS_SUCCEEDED:
 
-            reached, distance = (
-                self._verify_goal_reached(
-                    public_goal_handle,
-                    public_goal_id,
-                )
-            )
-
-            # ------------------------------------------------------------
-            # Verified physical arrival.
-            # ------------------------------------------------------------
-
-            if reached is True:
-
+            if verified_distance is not None:
                 public_goal_handle.succeed()
                 self.goals_succeeded += 1
-
                 self.get_logger().info(
-                    "[GOAL GATE] "
-                    f"PUBLIC_SUCCEEDED={public_goal_id} | "
-                    f"VERIFIED_DISTANCE={distance:.3f}"
+                    f"[GOAL GATE] PUBLIC_SUCCEEDED={public_goal_id} | "
+                    f"VERIFIED_DISTANCE={verified_distance:.3f}"
                 )
-
                 return result
+            status = GoalStatus.STATUS_ABORTED
+            termination_reason = "ARRIVAL_UNVERIFIABLE"
 
-            # ------------------------------------------------------------
-            # TF/current pose unavailable.
-            #
-            # Never turn an unverifiable Nav2 success into public success.
-            # ------------------------------------------------------------
-
-            if reached is None:
-
-                public_goal_handle.abort()
-                self.goals_aborted += 1
-
-                self.get_logger().error(
-                    "[GOAL GATE] "
-                    f"PUBLIC_ABORTED={public_goal_id} | "
-                    "REASON=NAV2_SUCCESS_UNVERIFIABLE"
-                )
-
-                return result
-
-            # ------------------------------------------------------------
-            # Nav2 says SUCCEEDED, but the actual robot remains outside
-            # the goal tolerance.
-            #
-            # This is the false-success condition we observed previously.
-            # ------------------------------------------------------------
-
-            public_goal_handle.abort()
-            self.goals_aborted += 1
-
-            self.get_logger().error(
-                "[GOAL GATE] "
-                f"PUBLIC_ABORTED={public_goal_id} | "
-                "REASON=NAV2_FALSE_SUCCESS | "
-                f"DISTANCE={distance:.3f} | "
-                "TOLERANCE="
-                f"{self.goal_success_position_tolerance_m:.3f}"
-            )
-
-            return result
-
-        # ================================================================
-        # INTENTIONAL CANCELLATION
-        # ================================================================
-        """
-        Complete the public NavigateToPose action.
-
-        WAIT and REPLAN retain the public goal.
-
-        A user-requested cancellation maps to CANCELED.
-
-        A collaborative terminal STOP maps to ABORTED.
-
-        Nav2 SUCCEEDED requires physical goal verification.
-        """
         if status == GoalStatus.STATUS_CANCELED:
 
             if public_goal_handle.is_cancel_requested:

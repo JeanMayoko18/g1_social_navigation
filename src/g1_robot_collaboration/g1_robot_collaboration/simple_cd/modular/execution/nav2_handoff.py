@@ -220,7 +220,7 @@ Constraints:
 
 import time
 
-from g1_social_common.collaboration_states import (
+from g1_social_common import (
     STATE_REPLANNING,
 )
 
@@ -791,6 +791,26 @@ class ProtectedNav2HandoffMixin:
         if self._adaptation is not None:
             return False
 
+        # --------------------------------------------------
+        # COORDINATED MODE-C HANDOFF ADMISSION
+        # --------------------------------------------------
+
+        if (
+            self._coordination_enabled
+            and self._episode_mode == "C"
+            and self._scope
+        ):
+            state = self._mode_coordination.state
+
+            if (
+                state is None
+                or state.mode != "N-C"
+                or not state.encounter_id
+                or self._current_coordinated_encounter_id()
+                    != state.encounter_id
+            ):
+                return False
+            
         # ==================================================
         # MODE D — DIRECTIONAL RECOVERY
         # ==================================================

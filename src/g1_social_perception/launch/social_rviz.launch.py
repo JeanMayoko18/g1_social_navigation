@@ -43,6 +43,7 @@ from launch.actions import (
     RegisterEventHandler,
 )
 from launch.event_handlers import OnProcessExit
+from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 
 from launch_ros.actions import Node
@@ -144,6 +145,13 @@ def generate_launch_description():
 
     return LaunchDescription(
         [
+            DeclareLaunchArgument("remote_previews", default_value="true"),
+            Node(
+                package="g1_social_perception",
+                executable="rviz_image_link",
+                arguments=["receive"],
+                condition=IfCondition(LaunchConfiguration("remote_previews")),
+            ),
             DeclareLaunchArgument(
                 "rviz_template",
                 default_value=default_template,
@@ -164,7 +172,7 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "rgb_topic",
                 default_value=(
-                    "/perception/transport/color"
+                    "/visualization/remote/rgb"
                 ),
                 description=(
                     "Local RGB image received from the network transport."
@@ -175,8 +183,7 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "aligned_depth_topic",
                 default_value=(
-                    "/perception/ingress/"
-                    "aligned_depth/image_raw"
+                    "/visualization/raw_images_disabled/depth"
                 ),
                 description=(
                     "Resolved aligned-depth visualization topic."
@@ -190,7 +197,7 @@ def generate_launch_description():
 
             DeclareLaunchArgument(
                 "yolo_image_topic",
-                default_value="/yolo/dbg_image",
+                default_value="/visualization/remote/yolo",
             ),
 
             DeclareLaunchArgument(

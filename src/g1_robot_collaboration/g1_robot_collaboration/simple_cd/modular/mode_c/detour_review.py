@@ -13,7 +13,7 @@ from g1_social_msgs.msg import (
     TrajectorySocialValidation,
 )
 
-from g1_navigation_coordination.navigation.resumption import ResumeKey
+from g1_navigation_coordination.navigation import ResumeKey
 
 
 def _stamp_ns(stamp):
@@ -63,6 +63,8 @@ class ModeCDetourReviewMixin:
 
         self._detour_attempts = 0
         self._detour_last_failure = ""
+        self._detour_conflict_validation = None
+        self._detour_conflict_geometry_stamp_ns = None
 
         self._detour_evaluation_result = ("INACTIVE", None)
 
@@ -102,8 +104,16 @@ class ModeCDetourReviewMixin:
         return int(float(seconds) * 1_000_000_000)
 
     def _finish_detour_evaluation(self, status, candidate=None):
-        """Record and report the autonomous evaluation result."""
+        """
+        Record the autonomous route evaluation result.
 
+        Separate route evaluation from social escalation.
+
+        During an explicit refusal transaction, the evaluation
+        result remains available to the refusal policy.
+
+        This method does not authorize navigation.
+        """
         previous = self._detour_evaluation_result[0]
 
         self._detour_evaluation_result = (
@@ -111,17 +121,8 @@ class ModeCDetourReviewMixin:
             candidate,
         )
 
-        if status == "INSUFFICIENT_OBSERVATION":
-
-            key = self._mode_c_resume_key()
-
-            if (
-                key is not None
-                and key == self._detour_cycle_key
-            ):
-                self._mode_coordination.request_observation_insufficient(
-                    encounter_id=key.encounter,
-                )
+        # Dispatch only the applicable social consequences.
+        self._dispatch_detour_evaluation_result(status)
 
         if previous == status:
             return self._detour_evaluation_result
@@ -149,7 +150,171 @@ class ModeCDetourReviewMixin:
             )
 
         return self._detour_evaluation_result
-    
+
+    def _dispatch_detour_evaluation_result(self, status):
+        """
+        Dispatch the social consequences of a route evaluation.
+
+        Ordinary coordinated N-C:
+            Preserve the existing observation and dialogue
+            request mechanisms.
+
+        Active refusal:
+            Leave escalation decisions to RefusalTransactionMixin.
+            Preserve the recorded refusal and waiting transaction.
+
+        Route evaluation does not authorize physical motion.
+        """
+
+        # ==================================================
+        # POST-REFUSAL — PRESERVE TRANSACTION OWNERSHIP
+        # ==================================================
+
+        if self._refusal_transaction is not None:
+            return
+
+        if (
+            self._denied_scope
+            or self.dialogue_outcome == "DENY_CONFIRMED"
+        ):
+            return
+
+        # ==================================================
+        # ORDINARY N-C — INSUFFICIENT OBSERVATION
+        # ==================================================
+
+        if status == "INSUFFICIENT_OBSERVATION":
+
+            key = self._mode_c_resume_key()
+
+            if (
+                key is not None
+                and key == self._detour_cycle_key
+            ):
+                self._mode_coordination.request_observation_insufficient(
+                    encounter_id=key.encounter,
+                )
+
+        # ==================================================
+        # ORDINARY N-C — AUTONOMOUS SEARCH EXHAUSTED
+        # ==================================================
+
+        if status == "EXHAUSTED":
+            self._request_dialogue_for_unavailable_detour()
+
+    def _request_dialogue_for_unavailable_detour(self):
+        """Request dialogue for a reviewed alternative blocked by a current person."""
+        key = self._mode_c_resume_key()
+        if (
+            not self._coordination_enabled
+            or key is None
+            or key != self._detour_cycle_key
+            or not self._detour_review_is_current(key)
+            or self._current_coordinated_encounter_id() != key.encounter
+        ):
+            return False
+
+        conflict = self._detour_conflict_validation
+        geometry_ns = self._detour_conflict_geometry_stamp_ns
+        if (
+            self._detour_last_failure != "CONFLICT"
+            or conflict is None
+            or conflict.validation != "CONFLICT"
+            or conflict.reason != "PATH_INTERSECTS_SOCIAL_ZONE"
+            or not conflict.path_id
+            or not conflict.person_id
+            or geometry_ns is None
+        ):
+            return False
+
+        now_ns = self.get_clock().now().nanoseconds
+        social_ns = _stamp_ns(conflict.header.stamp)
+        validation_limit = self._seconds_ns(self.trajectory_validation_max_age_sec)
+        scan_limit = self._seconds_ns(
+            self.get_parameter("mode_c_resume.max_scan_gap_s").value
+        )
+        if (
+            social_ns <= 0
+            or geometry_ns <= 0
+            or not 0 <= now_ns - social_ns <= validation_limit
+            or not 0 <= now_ns - geometry_ns <= scan_limit
+        ):
+            return False
+
+        decision = self.latest_social_decision
+        if (
+            decision is None
+            or decision.navigation_goal_id != key.goal
+            or not self._is_fresh_social_decision(decision)
+            or not decision.observation_complete
+            or not decision.social_conflict_active
+            or not self._scope
+        ):
+            return False
+
+        try:
+            producer, episode, _ = decision.decision_id.split(":")
+        except (AttributeError, ValueError):
+            return False
+
+        if self._scope[:3] != (key.goal, producer, episode):
+            return False
+
+        blockers = [person for person in decision.participants if person.conflict]
+        if len(blockers) != 1:
+            return False
+
+        person = blockers[0]
+        if (
+            not person.observed
+            or not person.tracking_session_id
+            or person.person_id != conflict.person_id
+        ):
+            return False
+
+        state = self._mode_coordination.state
+        if state is None or state.mode != "N-C":
+            return False
+
+        block = self._mode_coordination.executed_block
+        reason = "SECOND_DETOUR_UNAVAILABLE"
+        reference = None
+
+        if block is not None:
+            current_block = (
+                block.encounter_id == key.encounter
+                and block.navigation_goal_id == key.goal
+                and block.tracking_session_id == person.tracking_session_id
+                and block.person_id == person.person_id
+                and 0 <= now_ns - block.scan_ns <= scan_limit
+                and 0 <= now_ns - block.image_ns <= scan_limit
+            )
+            if current_block:
+                reason = "SECOND_DETOUR_BLOCKED"
+                reference = block
+
+        evidence_key = (
+            key,
+            state.revision,
+            reason,
+            reference.evidence_id if reference is not None else conflict.path_id,
+            person.tracking_session_id,
+            person.person_id,
+        )
+        if getattr(self, "_submitted_detour_dialogue", None) == evidence_key:
+            return False
+
+        submitted = self._request_coordinated_dialogue(
+            encounter_id=key.encounter,
+            reason=reason,
+            human_blockage_confirmed=True,
+            negotiation_can_free_passage=True,
+            executed_block=reference,
+        )
+        if submitted:
+            self._submitted_detour_dialogue = evidence_key
+        return submitted
+       
     def _tick_detour_evaluation(self):
         """Run one bounded autonomous route evaluation."""
 
@@ -313,8 +478,15 @@ class ModeCDetourReviewMixin:
             )
 
             if fresh and status == "CONFLICT":
-
                 self._detour_last_failure = "CONFLICT"
+                self._detour_conflict_validation = result
+
+                candidate_ids = (candidate.request_id, candidate.path_id)
+                self._detour_conflict_geometry_stamp_ns = (
+                    self._detour_scan_stamp_ns
+                    if self._detour_geometry_ids == candidate_ids
+                    else None
+                )
 
                 self._detour_review = None
                 self._detour_geometry_ids = None
@@ -409,6 +581,8 @@ class ModeCDetourReviewMixin:
         self._detour_observation_wait_ns = None
         self._detour_attempts = 0
         self._detour_last_failure = ""
+        self._detour_conflict_validation = None
+        self._detour_conflict_geometry_stamp_ns = None
 
         self._detour_scan_key = key
         self._detour_scan_stamp_ns = 0
@@ -503,6 +677,12 @@ class ModeCDetourReviewMixin:
 
     def _detour_review_is_current(self, key):
         """Identify the active coordinated N-C route review."""
+        tx = self._refusal_transaction
+        if tx is not None:
+            return bool(key and key == self._mode_c_resume_key()
+                        and key.hold == tx["hold"] and tx["scope"] == self._scope
+                        and not self._released and self._control is None
+                        and self.pending_terminal_stop is None)
         return (
             key is not None
             and key == self._mode_c_resume_key()
@@ -555,6 +735,8 @@ class ModeCDetourReviewMixin:
             request_id=request.request_id,
             requested_ns=_stamp_ns(request.header.stamp),
         )
+        self._detour_conflict_validation = None
+        self._detour_conflict_geometry_stamp_ns = None
 
         self._detour_attempts += 1
 

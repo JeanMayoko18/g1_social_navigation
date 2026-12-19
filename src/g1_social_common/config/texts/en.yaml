@@ -1,0 +1,49 @@
+passage: May I pass?
+confirm_allow: I understood that I may pass. Is that correct?
+confirm_allow_left: I understood that I may pass on your left. Is that correct?
+confirm_allow_right: I understood that I may pass on your right. Is that correct?
+confirm_deny: I understood that you do not want me to pass. Is that correct?
+alternative_left: The previous passage is difficult. May I pass on your left instead?
+alternative_right: The previous passage is difficult. May I pass on your right instead?
+navigation_initial_pose: I have received my initial position. I am ready for navigation. Please select your destination on
+  the map.
+navigation_goal_received: I have received your destination. Navigation will begin now.
+navigation_goal_succeeded: I have reached the destination.
+navigation_goal_aborted: I could not reach the destination. Please send me a new goal.
+navigation_goal_canceled: The navigation goal was canceled.
+navigation_mode_n_a: I am switching to lidar navigation.
+navigation_mode_n_b: I am switching to visual verification.
+navigation_mode_n_c: I am switching to autonomous social navigation.
+navigation_mode_n_d: I am switching to negotiation mode.
+navigation_reason_lidar_obstacle_on_path: My lidar detected an obstacle on my route.
+navigation_reason_persistent_spatial_match: Repeated observations confirm that a person is at that location.
+navigation_reason_lidar_target_retired: I lost track of the obstacle I was checking.
+navigation_reason_insufficient_observation: I no longer have enough observations to assess the passage.
+navigation_reason_autonomous_search_exhausted: I could not find a detour. I will reassess the route.
+navigation_reason_only_passage_blocked: A person is blocking the only available passage.
+navigation_reason_second_detour_unavailable: I could not find a second detour.
+navigation_reason_second_detour_blocked: My second detour is also blocked.
+navigation_reason_detour_blocked_by_new_person: Another person is now blocking my detour.
+navigation_reason_passage_blocked_by_group: Several people are blocking the available passage.
+navigation_reason_untranslated: The recorded reason is {reason}.
+navigation_reason_negotiation_agreement: An agreement has been reached.
+navigation_reason_negotiation_refusal: The passage request was refused.
+navigation_reason_negotiation_cancelled: The negotiation was cancelled.
+navigation_reason_negotiation_cancelled_because_of_misunderstanding: The negotiation was interrupted due to a misunderstanding.
+navigation_reason_negotiation_timeout: No response was received within the expected time.
+navigation_reason_negotiation_technical_failure: A technical issue interrupted the negotiation.
+post_refusal_renewal: "I remember that you asked me to wait. After these three minutes, may I pass now?"
+post_refusal_detour: "Thank you. I respect your decision and will take the route beside you."
+post_refusal_unresolved: I still cannot confirm a clear passage. I will check for another route.
+navigation_reason_post_refusal_renewal: The passage is still blocked after the previous refusal.
+
+# --------------------------------------------------
+# OMS-08 — NEGOTIATED ADAPTATION
+# --------------------------------------------------
+
+adaptation_question: I cannot guarantee passage on the requested side. May I look for another route without a directional constraint, while respecting your personal space?
+adaptation_allow: Thank you for your permission. I will look for another route without a directional constraint, while maintaining safe distances.
+adaptation_first_denial: I understand your decision. I will keep our agreement and reassess passage on the requested side.
+adaptation_second_denial: I respect our agreement. I will remain stopped and continue assessing whether passage on the requested side is available.
+adaptation_no_response: I am sorry to have disturbed you. I will look for another route while respecting your personal space.
+adaptation_technical_failure: I am experiencing a communication problem. I will look for another route while maintaining safe distances.

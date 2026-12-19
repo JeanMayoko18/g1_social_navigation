@@ -5,6 +5,7 @@ from enum import Enum
 
 
 class DialogueReason(str, Enum):
+    POST_REFUSAL_RENEWAL = "POST_REFUSAL_RENEWAL"
     ONLY_PASSAGE_BLOCKED = "ONLY_PASSAGE_BLOCKED"
     SECOND_DETOUR_UNAVAILABLE = "SECOND_DETOUR_UNAVAILABLE"
     SECOND_DETOUR_BLOCKED = "SECOND_DETOUR_BLOCKED"
@@ -20,6 +21,9 @@ class DialogueRequest:
     reason: DialogueReason
     human_blockage_confirmed: bool
     negotiation_can_free_passage: bool
+    navigation_goal_id: str = ""
+    start_request_id: str = ""
+    blockage_evidence_id: str = ""
 
 
 @dataclass(frozen=True)

@@ -46,7 +46,7 @@ Input topics are resolved by system.launch.py according to deployment
 and host placement. This launch does not decide whether an input is
 local or remote.
 """
-from g1_social_common.dialogue_texts import DEFAULT_DIALOGUE_LANGUAGE, supported_languages
+from g1_social_common import DEFAULT_DIALOGUE_LANGUAGE, supported_languages
 
 import os
 
@@ -125,6 +125,7 @@ def generate_launch_description():
             "rgb_topic": rgb_topic,
             "depth_topic": depth_topic,
             "camera_info_topic": camera_info_topic,
+            "camera_optical_frame": LaunchConfiguration("camera_optical_frame"),
             "language": language,
             "identity_backend": identity_backend,
             "enable_social_zones": enable_social_zones,
@@ -146,6 +147,9 @@ def generate_launch_description():
                 ),
             ),
 
+            DeclareLaunchArgument(
+                "camera_optical_frame", default_value="camera_color_optical_frame",
+            ),
             DeclareLaunchArgument(
                 "rgb_topic",
                 default_value=(

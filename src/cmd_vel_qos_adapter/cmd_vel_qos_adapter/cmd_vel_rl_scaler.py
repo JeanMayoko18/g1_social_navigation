@@ -1,61 +1,100 @@
 #!/usr/bin/env python3
 
 """
-cmd_vel_nav_scaler.py
+Experimental velocity command scaling node.
 
 Purpose
 -------
-This node rescales navigation velocity commands before they are sent further
-down the real robot command pipeline.
+Provide an optional command adaptation mechanism for experimental
+locomotion configurations.
 
-Why it is useful
-----------------
-Some robots, especially RL-based locomotion systems, do not respond well to
-small velocity commands:
+This node preserves the historical command scaling strategies
+developed during the locomotion integration experiments.
 
-- very small linear commands may produce no motion at all
-- moderate commands may produce unstable or weak walking
-- only commands above a certain threshold may produce reliable motion
+Supported experimental mechanisms
+---------------------------------
+    - Linear velocity scaling.
+    - Angular velocity scaling.
+    - Adaptive linear scaling.
+    - Forward heading compensation.
+    - Path-based heading estimation.
+    - Odometry-based motion assessment.
+    - G1-specific motion compatibility policies.
 
-Nav2, however, often generates smooth and small velocity values that are
-perfectly valid mathematically, but not always effective on the real robot.
+Command interfaces
+------------------
+Default input:
+    /cmd_vel_mux
 
-This node solves that mismatch by:
-- removing tiny commands (stop deadzone)
-- preserving small commands near the goal (approach zone)
-- boosting larger commands into an effective locomotion range
-- clamping the result to a safe maximum
+Default output:
+    /cmd_vel_nav_scaled
 
-Typical use
------------
-/cmd_vel  --->  cmd_vel_nav_scaler  --->  /cmd_vel_nav_scaled
+Architecture integration
+------------------------
+Command arbitration is performed upstream by twist_mux.
 
-Then /cmd_vel_nav_scaled can be passed to twist_mux, while teleop commands
-remain unchanged on their own branch.
+The resulting command may be processed by either:
 
-Important note
---------------
-This node only changes the command magnitude.
-It does NOT check whether the robot is truly moving or whether odometry is valid.
+    1. locomotion_calibration_node
+    2. cmd_vel_rl_scaler
+
+These processing stages are mutually exclusive when configured
+with the same input and output topics.
+
+The standard navigation architecture uses
+locomotion_calibration_node.
+
+This experimental scaler remains available for alternative
+locomotion configurations and comparative experiments.
+
+Platform integration
+--------------------
+Command and odometry topics are configurable.
+
+Robot-specific motion policies remain available for the
+Unitree G1 experimental platform.
 """
-from nav_msgs.msg import Odometry, Path
-import math
-import rclpy
-from rclpy.node import Node
-from geometry_msgs.msg import Twist
-from std_msgs.msg import String
+
 import json
+import math
+
+import rclpy
+
+from geometry_msgs.msg import Twist
+from nav_msgs.msg import Odometry, Path
+from rclpy.node import Node
+from std_msgs.msg import String
+
 
 
 class CmdVelNavScaler(Node):
+
     def __init__(self):
+
         super().__init__("cmd_vel_nav_scaler")
 
-        # ------------------------------------------------------------------
-        # Parameters: topics
-        # ------------------------------------------------------------------
-        self.declare_parameter("input_topic", "/cmd_vel")
-        self.declare_parameter("output_topic", "/cmd_vel_nav_scaled")
+        # ============================================================
+        # COMMAND INTERFACES
+        # ============================================================
+
+        self.declare_parameter(
+            "input_topic",
+            "/cmd_vel_mux",
+        )
+
+        self.declare_parameter(
+            "output_topic",
+            "/cmd_vel_nav_scaled",
+        )
+
+        # ============================================================
+        # ODOMETRY INTERFACE
+        # ============================================================
+
+        self.declare_parameter(
+            "odom_topic",
+            "/odom",
+        )
 
         # ------------------------------------------------------------------
         # Parameters: linear scaling
@@ -150,8 +189,46 @@ class CmdVelNavScaler(Node):
         # ------------------------------------------------------------------
         # Read parameters
         # ------------------------------------------------------------------
-        self.input_topic = self.get_parameter("input_topic").value
-        self.output_topic = self.get_parameter("output_topic").value
+
+        # ============================================================
+        # RESOLVE COMMAND AND ODOMETRY INTERFACES
+        # ============================================================
+
+        self.input_topic = str(
+            self.get_parameter("input_topic").value
+        ).strip()
+
+        self.output_topic = str(
+            self.get_parameter("output_topic").value
+        ).strip()
+
+        self.odom_topic = str(
+            self.get_parameter("odom_topic").value
+        ).strip()
+
+        if not self.input_topic:
+            raise RuntimeError(
+                "input_topic must not be empty."
+            )
+
+        if not self.output_topic:
+            raise RuntimeError(
+                "output_topic must not be empty."
+            )
+
+        if not self.odom_topic:
+            raise RuntimeError(
+                "odom_topic must not be empty."
+            )
+
+        if (
+            self.resolve_topic_name(self.input_topic)
+            == self.resolve_topic_name(self.output_topic)
+        ):
+            raise RuntimeError(
+                "Command input and output topics must be "
+                "different to prevent a feedback loop."
+            )
 
         self.linear_stop_deadzone = float(self.get_parameter("linear_stop_deadzone").value)
         self.linear_approach_threshold = float(self.get_parameter("linear_approach_threshold").value)
@@ -249,43 +326,80 @@ class CmdVelNavScaler(Node):
         self.last_path_heading_error_deg = None
         self.mode = "IDLE"
 
-        # ------------------------------------------------------------------
-        # ROS interfaces
-        # ------------------------------------------------------------------
-        self.sub = self.create_subscription(Twist, self.input_topic, self.cb, 10)
+        # ============================================================
+        # ROS INTERFACES
+        # ============================================================
+
+        # ------------------------------------------------------------
+        # Selected velocity command from twist_mux
+        # ------------------------------------------------------------
+
+        self.sub = self.create_subscription(
+            Twist,
+            self.input_topic,
+            self.cb,
+            10,
+        )
+
+        # ------------------------------------------------------------
+        # Odometry diagnostics
+        # ------------------------------------------------------------
+
         self.odom_debug_sub = self.create_subscription(
             String,
             self.odom_debug_topic,
             self.cb_odom_debug,
             10,
         )
+
+        # ------------------------------------------------------------
+        # Navigation path
+        # ------------------------------------------------------------
+
         self.path_sub = self.create_subscription(
             Path,
             self.path_topic,
             self.cb_path,
             10,
         )
+
+        # ------------------------------------------------------------
+        # Configurable odometry source
+        # ------------------------------------------------------------
+
         self.odom_sub = self.create_subscription(
             Odometry,
-            "/odom",
+            self.odom_topic,
             self.cb_odom,
             10,
         )
-        self.pub = self.create_publisher(Twist, self.output_topic, 10)
+
+        # ------------------------------------------------------------
+        # Adapted velocity command
+        # ------------------------------------------------------------
+
+        self.pub = self.create_publisher(
+            Twist,
+            self.output_topic,
+            10,
+        )
+
+        # ------------------------------------------------------------
+        # Startup diagnostics
+        # ------------------------------------------------------------
 
         self.get_logger().info(
             "\n"
-            "=========================================================\n"
-            "            G1 NAVIGATION COMMAND SCALER\n"
-            "=========================================================\n"
-            f" Input topic           : {self.input_topic}\n"
-            f" Output topic          : {self.output_topic}\n"
-            f" G1 policy             : {self.g1_policy}\n"
-            f" Path topic            : {self.path_topic}\n"
-            f" Heading source        : "
-            f"{'Path heading' if self.g1_use_path_heading_error else 'Command wz'}\n"
-
-            "========================================================="
+            "====================================================\n"
+            "       EXPERIMENTAL VELOCITY COMMAND SCALER\n"
+            "====================================================\n"
+            f" Input topic       : {self.input_topic}\n"
+            f" Output topic      : {self.output_topic}\n"
+            f" Odometry topic    : {self.odom_topic}\n"
+            f" Path topic        : {self.path_topic}\n"
+            f" Motion policy     : {self.g1_policy}\n"
+            f" Heading source    : {self.g1_align_source}\n"
+            "===================================================="
         )
 
     @staticmethod

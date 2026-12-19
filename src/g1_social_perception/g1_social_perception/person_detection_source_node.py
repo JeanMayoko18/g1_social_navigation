@@ -513,6 +513,8 @@ class PersonDetectionSourceNode(Node):
 
         Publisher return does not establish downstream delivery.
         """
+
+        # Publish the populated message instance.
         self.publisher.publish(output)
 
         self.published_arrays += 1

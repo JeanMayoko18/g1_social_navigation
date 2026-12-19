@@ -1,7 +1,31 @@
 #!/usr/bin/env python3
 
 """
-Launch the G1 locomotion calibration node.
+Launch the G1 locomotion command compensation node.
+
+Command pipeline
+----------------
+The compensation stage operates after command arbitration
+and before QoS adaptation.
+
+    Nav2
+    Teleoperation
+    UMBmark
+        |
+        v
+    twist_mux
+        |
+        | /cmd_vel_mux
+        v
+    locomotion_calibration_node
+        |
+        | /cmd_vel_nav_scaled
+        v
+    cmd_vel_qos_adapter
+        |
+        | /cmd_vel_rlsar
+        v
+    Locomotion bridge
 
 Operating modes
 ---------------
@@ -9,7 +33,8 @@ passthrough:
 
     enable_calibration = false
 
-    The calibration profiles are not loaded and the node must publish:
+    Calibration profiles are not loaded.
+    The original velocity command is forwarded unchanged.
 
         u_out = u_in
 
@@ -17,26 +42,36 @@ calibrated:
 
     enable_calibration = true
 
-    The launch loads two independent profiles:
+    Two independent compensation profiles are loaded:
 
-        1. forward lateral compensation;
-        2. forward heading compensation.
+        1. Forward lateral compensation.
+        2. Forward heading compensation.
+
+    The calibration node applies the selected compensation
+    models according to their runtime activation conditions.
 
 Parameter precedence
 --------------------
 Passthrough mode:
 
     1. base.yaml
-    2. launch overrides
+    2. Launch overrides.
 
 Calibrated mode:
 
     1. base.yaml
     2. profiles/lateral/<selected_profile>.yaml
     3. profiles/heading/<selected_profile>.yaml
-    4. launch overrides
+    4. Launch overrides.
 
-A later source overrides values from earlier sources.
+Later parameter sources override earlier sources.
+
+Platform integration
+--------------------
+This launch implements the G1 locomotion compensation stage.
+
+Platform selection and command routing are managed by
+robot_bringup.launch.py.
 """
 
 from __future__ import annotations
@@ -201,7 +236,7 @@ def _launch_locomotion_calibration(
 
     parameter_directory = (
         package_share
-        / "params"
+        / "config"
         / "locomotion_calibration"
     )
 
@@ -323,17 +358,25 @@ def _launch_locomotion_calibration(
         locomotion_calibration_node,
     ]
 
-
 # =============================================================================
 # ORCHESTRATION
 # =============================================================================
 
-
 def generate_launch_description() -> LaunchDescription:
-    """Build the locomotion calibration launch description."""
+    """
+    Build the G1 locomotion command compensation launch.
+
+    The node receives the command selected by twist_mux
+    and forwards the resulting velocity command to the
+    QoS adapter.
+    """
 
     return LaunchDescription(
         [
+            # --------------------------------------------------------------
+            # ROS clock
+            # --------------------------------------------------------------
+
             DeclareLaunchArgument(
                 "use_sim_time",
                 default_value="false",
@@ -342,20 +385,31 @@ def generate_launch_description() -> LaunchDescription:
                 ),
             ),
 
+            # --------------------------------------------------------------
+            # Global command compensation control
+            # --------------------------------------------------------------
+
             DeclareLaunchArgument(
                 "enable_calibration",
                 default_value="false",
+                choices=["true", "false"],
                 description=(
-                    "Enable calibrated mode. When false, the node "
-                    "operates in exact Twist passthrough mode."
+                    "Enable locomotion command compensation. "
+                    "When disabled, the original Twist command "
+                    "is forwarded without modification."
                 ),
             ),
 
+            # --------------------------------------------------------------
+            # Command interfaces
+            # --------------------------------------------------------------
+
             DeclareLaunchArgument(
                 "input_topic",
-                default_value="/cmd_vel",
+                default_value="/cmd_vel_mux",
                 description=(
-                    "Input command before locomotion calibration."
+                    "Velocity command selected by twist_mux "
+                    "before locomotion command compensation."
                 ),
             ),
 
@@ -363,28 +417,40 @@ def generate_launch_description() -> LaunchDescription:
                 "output_topic",
                 default_value="/cmd_vel_nav_scaled",
                 description=(
-                    "Passthrough or calibrated output command sent "
-                    "toward twist_mux."
+                    "Passthrough or compensated velocity command "
+                    "forwarded to the QoS adapter."
                 ),
             ),
+
+            # --------------------------------------------------------------
+            # Forward lateral compensation
+            # --------------------------------------------------------------
 
             DeclareLaunchArgument(
                 "forward_lateral_compensation_profile",
                 default_value="previous_reference_scaled",
                 description=(
-                    "Forward lateral compensation profile. This "
-                    "argument is ignored in passthrough mode."
+                    "Forward lateral compensation profile. "
+                    "Ignored in passthrough mode."
                 ),
             ),
+
+            # --------------------------------------------------------------
+            # Forward heading compensation
+            # --------------------------------------------------------------
 
             DeclareLaunchArgument(
                 "forward_heading_compensation_profile",
                 default_value="previous_reference_scaled",
                 description=(
-                    "Forward heading compensation profile. This "
-                    "argument is ignored in passthrough mode."
+                    "Forward heading compensation profile. "
+                    "Ignored in passthrough mode."
                 ),
             ),
+
+            # --------------------------------------------------------------
+            # Runtime parameter resolution and node construction
+            # --------------------------------------------------------------
 
             OpaqueFunction(
                 function=_launch_locomotion_calibration,

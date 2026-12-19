@@ -1,0 +1,49 @@
+passage: ¿Puedo pasar?
+confirm_allow: He entendido que puedo pasar. ¿Es correcto?
+confirm_allow_left: He entendido que puedo pasar por su izquierda. ¿Es correcto?
+confirm_allow_right: He entendido que puedo pasar por su derecha. ¿Es correcto?
+confirm_deny: He entendido que no desea que pase. ¿Es correcto?
+alternative_left: El paso anterior es difícil. ¿Puedo pasar por su izquierda en su lugar?
+alternative_right: El paso anterior es difícil. ¿Puedo pasar por su derecha en su lugar?
+navigation_initial_pose: He recibido mi posición inicial. Estoy listo para navegar. Por favor, seleccione su destino en el
+  mapa.
+navigation_goal_received: He recibido su destino. La navegación comenzará ahora.
+navigation_goal_succeeded: He llegado al destino.
+navigation_goal_aborted: No pude alcanzar el destino. Por favor, envíeme un nuevo objetivo.
+navigation_goal_canceled: El objetivo de navegación fue cancelado.
+navigation_mode_n_a: Paso a la navegación con lidar.
+navigation_mode_n_b: Paso a la verificación visual.
+navigation_mode_n_c: Paso a la navegación social autónoma.
+navigation_mode_n_d: Paso al modo de negociación.
+navigation_reason_lidar_obstacle_on_path: Mi lidar ha detectado un obstáculo en mi ruta.
+navigation_reason_persistent_spatial_match: Varias observaciones confirman que hay una persona en ese punto.
+navigation_reason_lidar_target_retired: He perdido el rastro del obstáculo que estaba comprobando.
+navigation_reason_insufficient_observation: Ya no tengo suficientes observaciones para evaluar el paso.
+navigation_reason_autonomous_search_exhausted: No he encontrado un desvío. Voy a evaluar de nuevo la ruta.
+navigation_reason_only_passage_blocked: Una persona ocupa el único paso disponible.
+navigation_reason_second_detour_unavailable: No he encontrado un segundo desvío.
+navigation_reason_second_detour_blocked: Mi segundo desvío también está bloqueado.
+navigation_reason_detour_blocked_by_new_person: Otra persona ocupa ahora mi desvío.
+navigation_reason_passage_blocked_by_group: Varias personas ocupan el paso disponible.
+navigation_reason_untranslated: El motivo registrado es {reason}.
+navigation_reason_negotiation_agreement: Se ha llegado a un acuerdo.
+navigation_reason_negotiation_refusal: La solicitud de paso ha sido rechazada.
+navigation_reason_negotiation_cancelled: La negociación ha sido cancelada.
+navigation_reason_negotiation_cancelled_because_of_misunderstanding: La negociación se ha interrumpido debido a un malentendido.
+navigation_reason_negotiation_timeout: No se ha recibido ninguna respuesta dentro del plazo previsto.
+navigation_reason_negotiation_technical_failure: Un problema técnico ha interrumpido la negociación.
+post_refusal_renewal: "Recuerdo que me pidió que esperara. Después de estos tres minutos, ¿me permite pasar ahora?"
+post_refusal_detour: "Gracias. Respeto su decisión y pasaré por el lado."
+post_refusal_unresolved: Todavía no puedo confirmar que el paso esté libre. Buscaré otra ruta.
+navigation_reason_post_refusal_renewal: El paso sigue bloqueado después de la negativa anterior.
+
+# --------------------------------------------------
+# OMS-08 — NEGOTIATED ADAPTATION
+# --------------------------------------------------
+
+adaptation_question: No puedo garantizar el paso por el lado solicitado. ¿Me permite buscar otra ruta sin restricción direccional, respetando su espacio personal?
+adaptation_allow: Gracias por su autorización. Buscaré otra ruta sin restricción direccional, manteniendo las distancias de seguridad.
+adaptation_first_denial: He entendido su decisión. Mantendré nuestro acuerdo y volveré a evaluar el paso por el lado solicitado.
+adaptation_second_denial: Respeto nuestro acuerdo. Permaneceré detenido y seguiré evaluando la disponibilidad del paso por el lado solicitado.
+adaptation_no_response: Disculpe las molestias. Buscaré otra ruta respetando su espacio personal.
+adaptation_technical_failure: Tengo un problema de comunicación. Buscaré otra ruta manteniendo las distancias de seguridad.

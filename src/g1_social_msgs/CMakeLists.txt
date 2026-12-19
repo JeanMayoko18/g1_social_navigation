@@ -160,6 +160,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
     std_msgs
     nav_msgs
     yolo_msgs
+    
 )
 
 # =============================================================================

@@ -163,55 +163,348 @@ def deep_merge(base, override):
 # AMCL
 # ============================================================================
 
-def launch_amcl_for_distro(context, amcl_params_path):
-    """Build the effective AMCL configuration and start one AMCL node."""
-    distro = resolve_ros_distro(context)
-    use_sim_time = LaunchConfiguration("use_sim_time").perform(context).lower() == "true"
 
-    overlay_path = os.path.join(
-        os.path.dirname(amcl_params_path),
-        "distro_overlays",
-        f"amcl_{distro}.yaml",
+def _amcl_document(document):
+    """Copy the AMCL section without importing unrelated ROS nodes."""
+
+    section = document.get("amcl")
+
+    if (
+        not isinstance(section, dict)
+        or not isinstance(section.get("ros__parameters"), dict)
+        or not section["ros__parameters"]
+    ):
+
+        raise RuntimeError(
+            "Expected non-empty amcl.ros__parameters"
+        )
+
+    return {
+        "amcl": copy.deepcopy(section)
+    }
+
+
+def _compose_internal_amcl(
+    params_dir,
+    model_document,
+    *,
+    robot_model,
+    ros_distro=None,
+):
+    """Compose shared defaults, model parameters and distribution schema."""
+
+    # Shared localization defaults.
+
+    effective = _load_yaml(
+        os.path.join(
+            params_dir,
+            "common",
+            "amcl_common.yaml",
+        ),
+        "common AMCL",
     )
 
-    effective = _load_yaml(amcl_params_path, "repository AMCL")
-    deep_merge(effective, _load_yaml(overlay_path, "AMCL distribution overlay"))
+    # Shared algorithm reference.
+
+    deep_merge(
+        effective,
+        _load_yaml(
+            os.path.join(
+                params_dir,
+                "robots",
+                "generic",
+                "amcl.yaml",
+            ),
+            "generic AMCL",
+        ),
+    )
+
+    # Generic distribution compatibility.
+
+    if ros_distro is not None:
+
+        if ros_distro not in {"foxy", "humble"}:
+
+            raise ValueError(
+                "Unsupported ROS distribution"
+            )
+
+        deep_merge(
+            effective,
+            _load_yaml(
+                os.path.join(
+                    params_dir,
+                    "distro_overlays",
+                    f"amcl_{ros_distro}_generic.yaml",
+                ),
+                "generic AMCL distribution",
+            ),
+        )
+
+    # Registered robot parameters take precedence.
+
+    deep_merge(
+        effective,
+        model_document,
+    )
+
+    # G1 motion model compatibility remains specific
+    # to the selected ROS distribution.
+
+    if ros_distro is not None and robot_model == "g1":
+
+        deep_merge(
+            effective,
+            _load_yaml(
+                os.path.join(
+                    params_dir,
+                    "distro_overlays",
+                    f"amcl_{ros_distro}.yaml",
+                ),
+                "G1 AMCL distribution",
+            ),
+        )
+
+    return _amcl_document(effective)
+
+
+def _load_amcl_baseline(
+    params_dir,
+    filename,
+    *,
+    robot_model,
+    ros_distro=None,
+):
+    """Load a registered or generic AMCL baseline."""
+
+    selected = _load_yaml(
+        filename,
+        "selected AMCL",
+    )
+
+    # Calibrated G1 parameters extend the standard
+    # configuration instead of duplicating it.
+
+    if (
+        robot_model == "g1"
+        and os.path.basename(filename)
+        == "amcl_calibrated.yaml"
+    ):
+
+        standard = _load_yaml(
+            os.path.join(
+                params_dir,
+                "robots",
+                "g1",
+                "amcl.yaml",
+            ),
+            "standard G1 AMCL",
+        )
+
+        deep_merge(
+            standard,
+            selected,
+        )
+
+        selected = standard
+
+    return _compose_internal_amcl(
+        params_dir,
+        selected,
+        robot_model=robot_model,
+        ros_distro=ros_distro,
+    )
+
+
+def _selected_amcl_document(
+    selection,
+    ros_distro=None,
+):
+    """Load localization without cross-model inheritance."""
+
+    filename = selection.get(
+        "amcl_params_file",
+        "",
+    )
+
+    # External localization is authoritative.
+
+    if selection.get("amcl_external", False):
+
+        return _amcl_document(
+            _load_yaml(
+                filename or selection["nav2_params_file"],
+                "external AMCL",
+            )
+        )
+
+    if not filename:
+
+        raise RuntimeError(
+            "No internal AMCL file selected"
+        )
+
+    # A missing external complement must never inherit
+    # the registered robot motion model.
+
+    model = (
+        "generic"
+        if selection.get("amcl_source") == "generic"
+        else selection["robot_model"]
+    )
+
+    return _load_amcl_baseline(
+        os.path.dirname(
+            os.path.dirname(
+                selection["interfaces_file"]
+            )
+        ),
+        filename,
+        robot_model=model,
+        ros_distro=ros_distro,
+    )
+
+
+def _build_amcl_configuration(
+    context,
+    amcl_params_path,
+    selection=None,
+):
+    """Build the selected AMCL configuration."""
+
+    distro = resolve_ros_distro(context)
+
+    params_dir = os.path.join(
+        get_package_share_directory("social_nav2"),
+        "params",
+    )
+
+    # Shared navigation and localization selection.
+
+    if selection is not None:
+
+        effective = _selected_amcl_document(
+            selection,
+            distro,
+        )
+
+        if selection.get("amcl_external", False) or selection.get("amcl_source") == "generic":
+
+            return effective, {"distro": distro}
+
+        model = selection["robot_model"]
+
+    else:
+
+        # Preserve standalone entry points.
+        # Dedicated external AMCL has priority.
+
+        external = _optional_yaml(
+            context,
+            "amcl_params_file",
+        )
+
+        if external:
+
+            return (
+                _amcl_document(external),
+                {"distro": distro},
+            )
+
+        combined = _optional_yaml(
+            context,
+            "nav2_params_file",
+        )
+
+        if "amcl" in combined:
+
+            return (
+                _amcl_document(combined),
+                {"distro": distro},
+            )
+
+        if not amcl_params_path:
+
+            raise RuntimeError(
+                "Missing AMCL configuration"
+            )
+
+        model = "g1"
+
+        effective = _load_amcl_baseline(
+            params_dir,
+            amcl_params_path,
+            robot_model=model,
+            ros_distro=distro,
+        )
+
+    # Preserve existing deployment overrides for
+    # internal localization configurations only.
 
     params = effective["amcl"]["ros__parameters"]
 
-    # Preserve the existing G1 launch defaults. A robot YAML may override
-    # these frames, for example when its base frame is base_link.
-    params.update({
-        "base_frame_id": LaunchConfiguration("base_frame").perform(context),
-        "odom_frame_id": LaunchConfiguration("odom_frame").perform(context),
-        "global_frame_id": "map",
-    })
+    for key, argument in (
+        ("base_frame_id", "base_frame"),
+        ("odom_frame_id", "odom_frame"),
+    ):
 
-    # A combined YAML can contain both AMCL and navigation nodes.
-    # A dedicated AMCL file has the final say on its own parameters.
-    for argument in ("nav2_params_file", "amcl_params_file"):
-        document = _optional_yaml(context, argument)
+        value = LaunchConfiguration(
+            argument
+        ).perform(context)
 
-        if "amcl" not in document:
-            if document and argument == "amcl_params_file":
-                raise RuntimeError("amcl_params_file must contain an 'amcl' section.")
-            continue
+        if model == "g1":
 
-        section = document["amcl"]
-        if not isinstance(section, dict) or not isinstance(
-            section.get("ros__parameters"), dict
-        ):
-            raise RuntimeError(f"Expected amcl.ros__parameters in {argument}.")
+            params[key] = value
 
-        deep_merge(params, section["ros__parameters"])
+        else:
 
-    # Simulation time belongs to the running deployment.
-    params["use_sim_time"] = use_sim_time
+            params.setdefault(
+                key,
+                value,
+            )
 
-    scan = LaunchConfiguration("scan_topic", default="").perform(context).strip()
+    if model == "g1":
+
+        params["global_frame_id"] = "map"
+
+    else:
+
+        params.setdefault(
+            "global_frame_id",
+            "map",
+        )
+
+    params["use_sim_time"] = (
+        LaunchConfiguration(
+            "use_sim_time"
+        ).perform(context).lower() == "true"
+    )
+
+    scan = LaunchConfiguration(
+        "scan_topic",
+        default="",
+    ).perform(context).strip()
+
+    if selection is not None:
+
+        scan = selection.get("scan_topic") or scan
+
     if scan:
+
         params["scan_topic"] = scan
-    runtime_path = _write_runtime_yaml(f"amcl_{distro}", effective)
+
+    return effective, {"distro": distro}
+
+
+
+def _launch_amcl_from_shared_configuration(prepared):
+    """Consume the shared navigation and localization YAML."""
+
+    effective = prepared["effective"]
+    runtime_path = prepared["runtime_path"]
+
+    distro = prepared["amcl"]["distro"]
+    params = effective["amcl"]["ros__parameters"]
 
     return [
         LogInfo(
@@ -337,8 +630,159 @@ def _merge_plugin_order(robot_plugins, profile_plugins):
     return result
 
 
-def _merge_robot_and_profile(effective, robot_yaml, profile_yaml):
+def _load_common_costmap_configuration():
+    """Load robot-independent costmap definitions."""
+
+    config_dir = os.path.join(
+        get_package_share_directory("social_costmap"),
+        "config",
+    )
+
+    common = {}
+
+    for filename in (
+        "camera_obstacle_layer.yaml",
+        "social_layer.yaml",
+        "directional_keepout.yaml",
+    ):
+
+        deep_merge(
+            common,
+            _load_yaml(
+                os.path.join(config_dir, filename),
+                "common costmap configuration",
+            ),
+        )
+
+    return common
+
+
+def _merge_robot_and_profile(effective, robot_yaml, profile_yaml, *, social_only=False):
     """Merge robot navigation settings, then apply repository profile policy."""
+    if social_only:
+
+        # External native parameters remain authoritative.
+
+        deep_merge(
+            effective,
+            robot_yaml,
+        )
+
+        effective.pop("amcl", None)
+
+        common = _load_common_costmap_configuration()
+
+        owned = {
+            "camera_obstacle_layer",
+            "social_layer",
+        }
+
+        for name in (
+            "local_costmap",
+            "global_costmap",
+        ):
+
+            current = _costmap_parameters(
+                effective,
+                name,
+            )
+
+            profile = _costmap_parameters(
+                profile_yaml,
+                name,
+            )
+
+            definitions = _costmap_parameters(
+                common,
+                name,
+            )
+
+            if not current or "plugins" not in profile:
+
+                continue
+
+            plugins = current.get("plugins")
+
+            if (
+                not isinstance(plugins, list)
+                or not all(
+                    isinstance(x, str)
+                    for x in plugins
+                )
+            ):
+
+                continue
+
+            # Preserve native layer order.
+
+            native = [
+                x
+                for x in plugins
+                if x not in owned
+            ]
+
+            insertion = next(
+                (
+                    i
+                    for i, x in enumerate(native)
+                    if isinstance(current.get(x), dict)
+                    and str(
+                        current[x].get("plugin", "")
+                    ).endswith("InflationLayer")
+                ),
+                len(native),
+            )
+
+            # Add only repository-owned perception layers.
+
+            additions = [
+                x
+                for x in profile["plugins"]
+                if x in owned
+            ]
+
+            current["plugins"] = (
+                native[:insertion]
+                + additions
+                + native[insertion:]
+            )
+
+            for layer in sorted(owned):
+
+                if (
+                    layer not in definitions
+                    and layer not in profile
+                ):
+
+                    continue
+
+                settings = copy.deepcopy(
+                    definitions.get(layer, {})
+                )
+
+                deep_merge(
+                    settings,
+                    current.get(layer, {}),
+                )
+
+                deep_merge(
+                    settings,
+                    profile.get(layer, {}),
+                )
+
+                current[layer] = settings
+
+        return
+
+    # Common layer definitions are the shared baseline.
+    # Preserve robot-specific overrides and profile policy.
+    common = _load_common_costmap_configuration()
+
+    deep_merge(common, effective)
+
+    effective.clear()
+    effective.update(common)
+
     robot = copy.deepcopy(robot_yaml)
     profile = copy.deepcopy(profile_yaml)
 
@@ -390,12 +834,12 @@ def configure_directional_keepout(
 
         if enabled:
             filters.append(name)
-            params[name] = {
-                "plugin": "nav2_costmap_2d::KeepoutFilter",
-                "enabled": True,
-                "filter_info_topic": FILTER_INFO_TOPIC,
-                "transform_tolerance": 0.2,
-            }
+            params[name] = copy.deepcopy(
+                _costmap_parameters(
+                    _load_common_costmap_configuration(),
+                    costmap,
+                )[name]
+            )
         else:
             params.pop(name, None)
 
@@ -442,8 +886,12 @@ def _directional_filter_actions(use_sim_time):
 # Nav2 and public/internal NavigateToPose action routing
 # ============================================================================
 
-def launch_nav2_with_runtime_profile(context, g1_nav2_share):
-    """Build one effective Nav2 YAML and start exactly one navigation stack."""
+def _build_nav2_configuration(
+    context,
+    g1_nav2_share,
+    selection=None,
+):
+    """Build the existing effective Nav2 configuration."""
     controller = LaunchConfiguration("controller").perform(context).strip().lower()
     perception = LaunchConfiguration("perception_profile").perform(context).strip().upper()
     interaction = LaunchConfiguration("interaction").perform(context).strip().lower()
@@ -459,36 +907,129 @@ def launch_nav2_with_runtime_profile(context, g1_nav2_share):
         raise RuntimeError(f"Invalid enable_navigation_goal_gate: {gate_value!r}.")
 
     distro = resolve_ros_distro(context)
-    speed = resolve_navigation_speed(context)
-    params_dir = os.path.join(g1_nav2_share, "params")
 
-    # 1. Start from the repository controller and distribution configuration.
-    base_path = os.path.join(params_dir, f"nav2_g1_amcl_{controller}.yaml")
-    distro_path = os.path.join(params_dir, "distro_overlays", f"nav2_{distro}.yaml")
-    profile_path = os.path.join(
-        params_dir, "perception_profiles", f"perception_{perception.lower()}.yaml"
+    params_dir = os.path.join(
+        g1_nav2_share,
+        "params",
     )
 
-    effective = _load_yaml(base_path, "repository Nav2")
-    deep_merge(effective, _load_yaml(distro_path, "Nav2 distribution overlay"))
+    # External documents use the shared selection mechanism.
 
-    # 2. Establish experimental defaults. Explicit robot limits take priority.
-    apply_navigation_speed(effective, controller, speed)
+    if selection is None and any(
+        _optional_yaml(context, key)
+        for key in (
+            "nav2_params_file",
+            "amcl_params_file",
+        )
+    ):
 
-    # 3. Preserve robot geometry and layers, then restore social profile policy.
-    _merge_robot_and_profile(
-        effective,
-        _optional_yaml(context, "nav2_params_file"),
-        _load_yaml(profile_path, "perception profile"),
+        report = _select_shared_configuration(
+            context,
+            g1_nav2_share,
+        )
+
+        if report["status"] != "CONFIGURATION_SELECTED":
+
+            raise RuntimeError(
+                "Generic complement requires preparation"
+            )
+
+        selection = report["configuration"]
+
+    if selection is None:
+
+        model = "g1"
+
+        nav_source = "registered"
+
+        robot_yaml = _load_canonical_g1_navigation(
+            params_dir,
+            controller,
+            historical=True,
+        )
+
+    else:
+
+        model = selection["robot_model"]
+
+        nav_source = selection["nav2_source"]
+
+        robot_yaml, _ = _load_selected_robot_documents(
+            selection
+        )
+
+    # Preserve the existing experimental speed policy
+    # for the registered G1 configuration only.
+
+    speed = (
+        resolve_navigation_speed(context)
+        if nav_source == "registered"
+        and model == "g1"
+        else None
     )
 
-    # 4. Configure directional navigation after both costmaps are complete.
-    keepout = configure_directional_keepout(
-        effective,
+    profile_yaml = _load_yaml(
+        os.path.join(
+            params_dir,
+            "perception_profiles",
+            f"perception_{perception.lower()}.yaml",
+        ),
+        "perception profile",
+    )
+
+    composition = compose_robot_configuration_for_review(
+        robot_yaml,
+        {},
+        profile_yaml,
         ros_distro=distro,
-        perception=perception,
-        interaction=interaction,
+        robot_model=model,
+        nav2_source=nav_source,
+        controller=controller,
+        navigation_speed=speed,
+        include_amcl=False,
     )
+
+    effective = composition["navigation"]
+
+    # Reuse the existing directional policy.
+
+    keepout = False
+
+    if all(
+        _costmap_parameters(effective, name)
+        for name in (
+            "local_costmap",
+            "global_costmap",
+        )
+    ):
+
+        keepout = configure_directional_keepout(
+            effective,
+            ros_distro=distro,
+            perception=perception,
+            interaction=interaction,
+        )
+
+        # Preserve explicitly empty native filter lists.
+
+        if nav_source == "external" and not keepout:
+
+            for name in (
+                "local_costmap",
+                "global_costmap",
+            ):
+
+                if (
+                    _costmap_parameters(
+                        robot_yaml,
+                        name,
+                    ).get("filters") == []
+                ):
+
+                    _costmap_parameters(
+                        effective,
+                        name,
+                    )["filters"] = []
 
     odom = LaunchConfiguration("odom_topic", default="").perform(context).strip()
     scan = LaunchConfiguration("scan_topic", default="").perform(context).strip()
@@ -496,14 +1037,24 @@ def launch_nav2_with_runtime_profile(context, g1_nav2_share):
         "original_scan_topic", default=""
     ).perform(context).strip()
 
-    if odom:
+    if selection is not None:
+
+        odom = selection.get("odom_topic") or odom
+        scan = selection.get("scan_topic") or scan
+
+        original_scan = (
+            selection.get("original_scan_topic")
+            or original_scan
+        )
+
+    if odom and nav_source == "registered":
         for node_name in ("controller_server", "bt_navigator", "velocity_smoother"):
             section = effective.get(node_name, {})
             params = section.get("ros__parameters", {})
             if "odom_topic" in params:
                 params["odom_topic"] = odom
 
-    if scan:
+    if scan and nav_source == "registered":
         primary_names = {"/scan"}
         if original_scan:
             primary_names.add("/" + original_scan.lstrip("/"))
@@ -532,10 +1083,447 @@ def launch_nav2_with_runtime_profile(context, g1_nav2_share):
                     if current and "/" + current.lstrip("/") in primary_names:
                         source["topic"] = scan
 
-    runtime_path = _write_runtime_yaml(
-        f"nav2_{controller}_{distro}_{perception.lower()}_{interaction}",
-        effective,
+
+    return effective, {
+        "controller": controller,
+        "perception": perception,
+        "interaction": interaction,
+        "use_sim_time": use_sim_time,
+        "gate_value": gate_value,
+        "distro": distro,
+        "speed": speed,
+        "keepout": keepout,
+        "issues": composition["issues"],
+    }
+
+
+
+
+
+
+def launch_amcl_for_distro(context, amcl_params_path):
+    """Preserve the historical AMCL entry point."""
+
+    effective, metadata = _build_amcl_configuration(
+        context,
+        amcl_params_path,
     )
+
+    prepared = {
+        "effective": effective,
+        "runtime_path": _write_runtime_yaml(
+            f"amcl_{metadata['distro']}",
+            effective,
+        ),
+        "amcl": metadata,
+    }
+
+    return _launch_amcl_from_shared_configuration(
+        prepared
+    )
+
+
+def launch_nav2_with_runtime_profile(
+    context,
+    g1_nav2_share,
+):
+    """Preserve the historical Nav2 entry point."""
+
+    effective, metadata = _build_nav2_configuration(
+        context,
+        g1_nav2_share,
+    )
+
+    if metadata["issues"]:
+
+        raise RuntimeError(
+            "Unresolved configuration dependencies: "
+            + "; ".join(metadata["issues"])
+        )
+
+    prefix = (
+        f"nav2_{metadata['controller']}_"
+        f"{metadata['distro']}_"
+        f"{metadata['perception'].lower()}_"
+        f"{metadata['interaction']}"
+    )
+
+    prepared = {
+        "effective": effective,
+        "runtime_path": _write_runtime_yaml(
+            prefix,
+            effective,
+        ),
+        "navigation": metadata,
+    }
+
+    return _launch_nav2_from_shared_configuration(
+        prepared
+    )
+
+
+
+
+def _select_shared_configuration(context, nav2_share):
+    """Reuse the existing robot configuration selection."""
+
+    import runpy
+
+    def value(name, default=""):
+
+        return LaunchConfiguration(
+            name,
+            default=default,
+        ).perform(context).strip()
+
+    resolver_path = os.path.join(
+        get_package_share_directory(
+            "social_navigation_bringup"
+        ),
+        "launch",
+        "robot_interfaces.py",
+    )
+
+    resolver = runpy.run_path(resolver_path)
+
+    report = resolver["prepare_robot_configuration"](
+        params_dir=os.path.join(nav2_share, "params"),
+        platform=value("platform", "g1"),
+        robot_model=value("robot_model"),
+        controller=value("controller", "dwb"),
+        navigation_mode="nav2",
+        calibrated=(
+            value(
+                "enable_locomotion_calibration",
+                "false",
+            ).lower() == "true"
+        ),
+        nav2_params_file=value("nav2_params_file"),
+        amcl_params_file=value("amcl_params_file"),
+        odom_topic=value("odom_topic"),
+        scan_topic=value("scan_topic"),
+    )
+
+    return report
+
+
+def _load_canonical_g1_navigation(params_dir, controller, *, historical=False):
+    """Compose the canonical G1 configuration documents."""
+
+    effective = _load_yaml(
+        os.path.join(
+            params_dir,
+            "common",
+            "nav2_common.yaml",
+        ),
+        "common Nav2 configuration",
+    )
+
+    deep_merge(
+        effective,
+        _load_yaml(
+            os.path.join(
+                params_dir,
+                "robots",
+                "generic",
+                f"nav2_{controller}.yaml",
+            ),
+            "shared controller configuration",
+        ),
+    )
+
+    robot_dir = os.path.join(
+        params_dir,
+        "robots",
+        "g1",
+    )
+
+    deep_merge(
+        effective,
+        _load_yaml(
+            os.path.join(
+                robot_dir,
+                "g1_common.yaml",
+            ),
+            "G1 common configuration",
+        ),
+    )
+
+    deep_merge(
+        effective,
+        _load_yaml(
+            os.path.join(
+                robot_dir,
+                "controllers",
+                f"{controller}.yaml",
+            ),
+            "G1 controller configuration",
+        ),
+    )
+
+    if historical:
+        # Preserve standalone historical settings.
+        differences = {'dwb': {'global_costmap': {'global_costmap': {'ros__parameters': {'filters': ['directional_keepout']}}},
+                 'local_costmap': {'local_costmap': {'ros__parameters': {'filters': ['directional_keepout']}}}},
+         'rpp': {'global_costmap': {'global_costmap': {'ros__parameters': {'inflation_layer': {'cost_scaling_factor': 2.5,
+                                                                                               'inflation_radius': 0.8},
+                                                                           'static_layer': {'map_topic': '/map_runtime'}}}},
+                 'local_costmap': {'local_costmap': {'ros__parameters': {'inflation_layer': {'cost_scaling_factor': 8.0,
+                                                                                             'inflation_radius': 0.35}}}},
+                 'planner_server': {'ros__parameters': {'expected_planner_frequency': 5.0}}}}
+        deep_merge(effective, differences[controller])
+
+    return effective
+
+
+def _load_g1_distribution_overlay(params_dir, distro):
+    """Compose shared ROS schema and G1-specific differences."""
+
+    directory = os.path.join(
+        params_dir,
+        "distro_overlays",
+    )
+
+    base = _load_yaml(
+        os.path.join(
+            directory,
+            f"nav2_{distro}_generic.yaml",
+        ),
+        "shared distribution schema",
+    )
+
+    # Preserve intentional historical parameter absences.
+
+    exclusions = {'foxy': [],
+     'humble': [('bt_navigator', 'ros__parameters', 'wait_for_service_timeout')]}
+
+    for path in exclusions[distro]:
+
+        section = base
+
+        for key in path[:-1]:
+            section = section[key]
+
+        section.pop(path[-1], None)
+
+    deep_merge(
+        base,
+        _load_yaml(
+            os.path.join(
+                directory,
+                f"nav2_{distro}.yaml",
+            ),
+            "G1 distribution differences",
+        ),
+    )
+
+    return base
+
+
+def _load_selected_robot_documents(configuration):
+    """Load independent navigation and localization sources."""
+
+    params_dir = os.path.dirname(
+        os.path.dirname(
+            configuration["interfaces_file"]
+        )
+    )
+
+    source = configuration["nav2_source"]
+
+    model = configuration["robot_model"]
+
+    # Reuse the canonical G1 composition.
+
+    if source == "registered" and model == "g1":
+
+        navigation = _load_canonical_g1_navigation(
+            params_dir,
+            configuration["controller"],
+        )
+
+    else:
+
+        navigation = _load_yaml(
+            configuration["nav2_params_file"],
+            "selected Nav2",
+        )
+
+        # Registered Tiago supplies DWB parameters.
+
+        if source == "registered" and model == "tiago":
+
+            base = _load_yaml(
+                os.path.join(
+                    params_dir,
+                    "robots/generic/nav2_dwb.yaml",
+                ),
+                "shared DWB",
+            )
+
+            deep_merge(
+                base,
+                navigation,
+            )
+
+            navigation = base
+
+    localization = _selected_amcl_document(
+        configuration
+    )
+
+    navigation.pop("amcl", None)
+
+    return navigation, localization
+
+
+
+def prepare_shared_configuration(
+    context,
+    amcl_params_path,
+    nav2_share,
+    *,
+    review=False,
+    report=None,
+):
+    """Prepare a shared configuration without bypassing existing guards."""
+
+    if report is None:
+
+        report = _select_shared_configuration(
+            context,
+            nav2_share,
+        )
+
+    if (
+        not review
+        and report["status"] != "CONFIGURATION_SELECTED"
+    ):
+
+        raise RuntimeError(
+            "Robot configuration requires preparation: "
+            + str(report["required_information"])
+        )
+
+    selection = report["configuration"]
+
+    navigation, nav_metadata = _build_nav2_configuration(
+        context,
+        nav2_share,
+        selection=selection,
+    )
+
+    localization, amcl_metadata = _build_amcl_configuration(
+        context,
+        amcl_params_path,
+        selection=selection,
+    )
+
+    issues = list(
+        nav_metadata["issues"]
+    )
+
+    amcl = localization["amcl"]["ros__parameters"]
+
+    for key in (
+        "robot_model_type",
+        "scan_topic",
+        "base_frame_id",
+        "odom_frame_id",
+        "global_frame_id",
+    ):
+
+        if not amcl.get(key):
+
+            issues.append(
+                f"AMCL: missing {key}"
+            )
+
+    # Preserve the external document and report
+    # incompatible deployment clock settings.
+
+    if (
+        selection["amcl_external"]
+        and "use_sim_time" in amcl
+    ):
+
+        if amcl["use_sim_time"] != (
+            nav_metadata["use_sim_time"].lower() == "true"
+        ):
+
+            issues.append(
+                "External AMCL clock differs from deployment clock"
+            )
+
+    issues = list(
+        dict.fromkeys(issues)
+    )
+
+    complete = (
+        report["status"] == "CONFIGURATION_SELECTED"
+        and not issues
+    )
+
+    if not review and not complete:
+
+        raise RuntimeError(
+            "Unresolved configuration dependencies: "
+            + "; ".join(issues)
+        )
+
+    # AMCL owns its final localization parameters.
+
+    effective = copy.deepcopy(
+        navigation
+    )
+
+    effective.pop("amcl", None)
+
+    deep_merge(
+        effective,
+        localization,
+    )
+
+    return {
+        "effective": effective,
+
+        "runtime_path": _write_runtime_yaml(
+            "nav2_amcl",
+            effective,
+        ),
+
+        "navigation": nav_metadata,
+        "amcl": amcl_metadata,
+        "selection": selection,
+        "report": report,
+        "issues": issues,
+
+        # Static completeness is not physical validation.
+
+        "static_complete": complete,
+    }
+
+
+def _launch_nav2_from_shared_configuration(
+    prepared,
+    *,
+    navigation_command_topic="/cmd_vel",
+):
+    """Consume the shared navigation and localization YAML."""
+
+    effective = prepared["effective"]
+    runtime_path = prepared["runtime_path"]
+
+    metadata = prepared["navigation"]
+
+    controller = metadata["controller"]
+    perception = metadata["perception"]
+    interaction = metadata["interaction"]
+    use_sim_time = metadata["use_sim_time"]
+    gate_value = metadata["gate_value"]
+    distro = metadata["distro"]
+    speed = metadata["speed"]
+    keepout = metadata["keepout"]
 
     nav2_action = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -554,11 +1542,41 @@ def launch_nav2_with_runtime_profile(context, g1_nav2_share):
         }.items(),
     )
 
+    # --------------------------------------------------
+    # Navigation interface remappings
+    # --------------------------------------------------
+
+    remaps = []
+
+    # Velocity command routing.
+    if navigation_command_topic != "/cmd_vel":
+
+        if distro == "humble":
+            remaps.extend([
+                SetRemap(
+                    src="cmd_vel_smoothed",
+                    dst=navigation_command_topic,
+                ),
+                SetRemap(
+                    src="behavior_server:cmd_vel",
+                    dst=navigation_command_topic,
+                ),
+            ])
+
+        elif distro == "foxy":
+            remaps.append(
+                SetRemap(
+                    src="cmd_vel",
+                    dst=navigation_command_topic,
+                )
+            )
+
+    # Social navigation action routing.
     if gate_value == "true":
-        # The social goal gate owns the public action. Remap the Nav2 action
-        # and its service/topic endpoints to the internal action name.
+
         public = "/navigate_to_pose"
         internal = "/navigate_to_pose_internal"
+
         suffixes = (
             "",
             "/_action/send_goal",
@@ -567,11 +1585,24 @@ def launch_nav2_with_runtime_profile(context, g1_nav2_share):
             "/_action/feedback",
             "/_action/status",
         )
-        remaps = [
-            SetRemap(src=public + suffix, dst=internal + suffix)
+
+        remaps.extend([
+            SetRemap(
+                src=public + suffix,
+                dst=internal + suffix,
+            )
             for suffix in suffixes
-        ]
-        nav2_action = GroupAction(actions=[*remaps, nav2_action])
+        ])
+
+    # Apply remappings only to the Nav2 stack.
+    if remaps:
+        nav2_action = GroupAction(
+            scoped=True,
+            actions=[
+                *remaps,
+                nav2_action,
+            ],
+        )
 
     follow_path = _controller_parameters(effective).get("FollowPath", {})
     speed_key = "max_vel_x" if controller == "dwb" else "desired_linear_vel"
@@ -581,8 +1612,9 @@ def launch_nav2_with_runtime_profile(context, g1_nav2_share):
             msg=(
                 f"[NAV2] distro={distro} | controller={controller} | "
                 f"profile={perception} | interaction={interaction} | "
-                f"requested_navigation_speed={speed:.2f} m/s | "
+                f"requested_navigation_speed={speed if speed is not None else 'not applied'} | "
                 f"FollowPath.{speed_key}={follow_path.get(speed_key)} | "
+                f"cmd_vel_output={navigation_command_topic} | "
                 f"directional_keepout={keepout} | goal_gate={gate_value} | "
                 f"params={runtime_path}"
             )
@@ -594,3 +1626,349 @@ def launch_nav2_with_runtime_profile(context, g1_nav2_share):
 
     actions.append(nav2_action)
     return actions
+
+# ============================================================================
+# Independent robot configuration composition
+# ============================================================================
+
+def compose_robot_configuration_for_review(
+    robot_yaml,
+    amcl_yaml,
+    profile_yaml,
+    *,
+    ros_distro,
+    robot_model=None,
+    amcl_external=False,
+    nav2_source="registered",
+    amcl_source="registered",
+    controller="dwb",
+    navigation_speed=None,
+    include_amcl=True,
+):
+    """Compose independent navigation and localization documents."""
+
+    if ros_distro not in {"foxy", "humble"}:
+
+        raise ValueError(
+            "Unsupported ROS distribution"
+        )
+
+    params_dir = os.path.join(
+        get_package_share_directory("social_nav2"),
+        "params",
+    )
+
+    robot = copy.deepcopy(robot_yaml)
+
+    embedded = robot.pop("amcl", None)
+
+    issues = []
+
+    # --------------------------------------------------
+    # EXTERNAL NAVIGATION
+    # --------------------------------------------------
+
+    if nav2_source == "external":
+
+        navigation = robot
+
+        _merge_robot_and_profile(
+            navigation,
+            {},
+            profile_yaml,
+            social_only=True,
+        )
+
+    # --------------------------------------------------
+    # INTERNAL NAVIGATION
+    # --------------------------------------------------
+
+    else:
+
+        navigation = _load_yaml(
+            os.path.join(
+                params_dir,
+                "common/nav2_common.yaml",
+            ),
+            "common Nav2",
+        )
+
+        if (
+            nav2_source == "registered"
+            and robot_model == "g1"
+        ):
+
+            deep_merge(
+                navigation,
+                robot,
+            )
+
+            deep_merge(
+                navigation,
+                _load_g1_distribution_overlay(
+                    params_dir,
+                    ros_distro,
+                ),
+            )
+
+            if navigation_speed is not None:
+
+                apply_navigation_speed(
+                    navigation,
+                    controller,
+                    navigation_speed,
+                )
+
+            # Preserve the existing registered G1 policy.
+
+            _merge_robot_and_profile(
+                navigation,
+                {},
+                profile_yaml,
+            )
+
+        else:
+
+            defaults = _load_yaml(
+                os.path.join(
+                    params_dir,
+                    "distro_overlays",
+                    f"nav2_{ros_distro}_generic.yaml",
+                ),
+                "generic Nav2 distribution",
+            )
+
+            # Do not introduce an incompatible recovery server.
+
+            if (
+                "behavior_server" in robot
+                and ros_distro == "foxy"
+            ):
+
+                defaults.pop(
+                    "recoveries_server",
+                    None,
+                )
+
+            if (
+                "recoveries_server" in robot
+                and ros_distro == "humble"
+            ):
+
+                defaults.pop(
+                    "behavior_server",
+                    None,
+                )
+
+            robot_controller = robot.get(
+                "controller_server", {}
+            ).get("ros__parameters", {})
+
+            # Preserve the registered goal checker.
+
+            if any(
+                key in robot_controller
+                for key in (
+                    "goal_checker_plugin",
+                    "goal_checker_plugins",
+                )
+            ):
+
+                defaults.pop(
+                    "controller_server",
+                    None,
+                )
+
+            deep_merge(
+                navigation,
+                defaults,
+            )
+
+            deep_merge(
+                navigation,
+                robot,
+            )
+
+            _merge_robot_and_profile(
+                navigation,
+                {},
+                profile_yaml,
+                social_only=True,
+            )
+
+    # --------------------------------------------------
+    # STATIC CONFIGURATION INSPECTION
+    # --------------------------------------------------
+
+    for name in (
+        "controller_server",
+        "planner_server",
+        "bt_navigator",
+    ):
+
+        if not navigation.get(
+            name, {}
+        ).get("ros__parameters"):
+
+            issues.append(
+                f"Missing {name}.ros__parameters"
+            )
+
+    for name in (
+        "local_costmap",
+        "global_costmap",
+    ):
+
+        values = _costmap_parameters(
+            navigation,
+            name,
+        )
+
+        plugins = values.get("plugins")
+
+        if not isinstance(plugins, list) or not plugins:
+
+            issues.append(
+                f"{name}: missing plugin list"
+            )
+
+            continue
+
+        if (
+            not values.get("robot_radius")
+            and not values.get("footprint")
+        ):
+
+            issues.append(
+                f"{name}: missing robot geometry"
+            )
+
+        for layer in plugins:
+
+            if (
+                not isinstance(values.get(layer), dict)
+                or not values[layer].get("plugin")
+            ):
+
+                issues.append(
+                    f"{name}.{layer}: missing plugin definition"
+                )
+
+    controller_params = navigation.get(
+        "controller_server", {}
+    ).get("ros__parameters", {})
+
+    if (
+        (
+            ros_distro == "foxy"
+            and "goal_checker_plugins" in controller_params
+        )
+        or (
+            ros_distro == "humble"
+            and "goal_checker_plugin" in controller_params
+        )
+    ):
+
+        issues.append(
+            "Goal checker schema requires distribution review"
+        )
+
+    if (
+        ros_distro == "foxy"
+        and "behavior_server" in navigation
+    ):
+
+        issues.append(
+            "behavior_server requires Foxy compatibility review"
+        )
+
+    if (
+        ros_distro == "humble"
+        and "recoveries_server" in navigation
+    ):
+
+        issues.append(
+            "recoveries_server requires Humble compatibility review"
+        )
+
+    if (
+        nav2_source == "registered"
+        and robot_model == "tiago"
+        and controller != "dwb"
+    ):
+
+        issues.append(
+            "Registered Tiago supplies DWB only"
+        )
+
+
+
+    # Preserve the existing review requirement for
+    # the previously incomplete G1 RPP profile B.
+    # A shared definition is not hardware qualification.
+
+    if (
+        nav2_source == "registered"
+        and robot_model == "g1"
+        and controller == "rpp"
+        and "obstacle_layer" in _costmap_parameters(
+            profile_yaml,
+            "local_costmap",
+        ).get("plugins", [])
+    ):
+
+        issues.append(
+            "G1 RPP profile B: shared obstacle_layer "
+            "requires sensor and distribution validation"
+        )
+
+    # --------------------------------------------------
+    # INDEPENDENT LOCALIZATION COMPOSITION
+    # --------------------------------------------------
+
+    localization = {}
+
+    if include_amcl:
+
+        selected = amcl_yaml or (
+            {"amcl": embedded}
+            if embedded
+            else {}
+        )
+
+        if amcl_external:
+
+            localization = _amcl_document(
+                selected
+            )
+
+        else:
+
+            localization = _compose_internal_amcl(
+                params_dir,
+                selected,
+                robot_model=(
+                    "generic"
+                    if amcl_source == "generic"
+                    else robot_model
+                ),
+                ros_distro=ros_distro,
+            )
+
+    effective = copy.deepcopy(
+        navigation
+    )
+
+    deep_merge(
+        effective,
+        localization,
+    )
+
+    return {
+        "purpose": "offline_review",
+        "ros_distro": ros_distro,
+        "navigation": navigation,
+        "localization": localization,
+        "effective": effective,
+        "issues": issues,
+    }

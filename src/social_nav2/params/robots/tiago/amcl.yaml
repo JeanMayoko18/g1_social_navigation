@@ -1,0 +1,22 @@
+# Tiago-specific localization parameters.
+
+amcl:
+  ros__parameters:
+    use_sim_time: true
+    alpha1: 0.2
+    alpha2: 0.002
+    alpha3: 0.08
+    alpha4: 0.002
+    alpha5: 0.2
+    base_frame_id: base_footprint
+    global_frame_id: map
+    laser_max_range: 100.0
+    laser_min_range: -1.0
+    odom_frame_id: odom
+    robot_model_type: nav2_amcl::DifferentialMotionModel
+    scan_topic: scan
+    set_initial_pose: true
+    initial_pose.x: 1.336
+    initial_pose.y: 6.544
+    initial_pose.z: 0.0
+    initial_pose.yaw: 0.0

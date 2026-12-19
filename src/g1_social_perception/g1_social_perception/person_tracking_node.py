@@ -28,11 +28,9 @@ BOUNDARIES
 
 import copy
 import math
-import sqlite3
 import time
 import uuid
 
-from pathlib import Path
 from collections import deque
 from dataclasses import dataclass
 
@@ -52,14 +50,17 @@ from g1_social_msgs.msg import (
     PersonDetectionArray,
 )
 
-from g1_social_perception.geometry_adapter import (
-    GeometryAdapter,
-    GeometryAdapterConfig,
-)
+
+from pathlib import Path
 
 from g1_social_perception.identity.persistent_memory import (
     PersistentIdentityMemory,
     PersistentMemoryConfig,
+)
+
+from g1_social_perception.geometry_adapter import (
+    GeometryAdapter,
+    GeometryAdapterConfig,
 )
 
 from g1_social_perception.identity.multimodal_engine import (
@@ -370,13 +371,6 @@ class PersonTrackingNode(Node):
             "active_minimum_margin": 0.10,
 
             "log_period_sec": 5.0,
-
-            "persistent_memory_enabled": False,
-            "persistent_memory_path":
-                "~/.local/share/g1_social_perception/"
-                "identity_history.sqlite3",
-            "persistent_memory_retention_days": 7,
-            "persistent_memory_maximum_records": 10000,
         }
 
         for name, default in defaults.items():
@@ -519,28 +513,6 @@ class PersonTrackingNode(Node):
             session_id=self.tracking_session_id,
             config=self._engine_config(),
         )
-
-        if type(self.persistent_memory_enabled) is not bool:
-            raise ValueError("INVALID_PERSISTENCE_ENABLED")
-
-        self.persistent_memory = PersistentIdentityMemory(
-            PersistentMemoryConfig(
-                database_path=str(
-                    Path(self.persistent_memory_path).expanduser()
-                ),
-                enabled=self.persistent_memory_enabled,
-                retention_days=int(
-                    self.persistent_memory_retention_days
-                ),
-                maximum_records=int(
-                    self.persistent_memory_maximum_records
-                ),
-            )
-        )
-
-        self._persistent_observation_counts = {}
-        self.persistent_saved = 0
-        self.persistent_errors = 0
 
         self.pending = deque()
         self.active_source_session = None
@@ -878,12 +850,6 @@ class PersonTrackingNode(Node):
         self.output_pub.publish(output)
         self.arrays_published += 1
 
-        # Persistence is independent from identity decisions.
-        self._persist_confirmed_observations(
-            output=output,
-            source_ns=entry.source_ns,
-        )
-
         trace = {
             "node": self.get_name(),
             "tracking_session_id": self.tracking_session_id,
@@ -904,82 +870,6 @@ class PersonTrackingNode(Node):
         )
 
     # ========================================================================
-    # PERSISTENT MEMORY
-    # ========================================================================
-
-    def _persist_confirmed_observations(
-        self,
-        *,
-        output,
-        source_ns,
-    ):
-        """
-        Persist non-biometric history for confirmed identities.
-
-        Never store tentative or ambiguous identities.
-        Never reassign an identity from historical database rows.
-        A database failure must not invalidate a published result.
-        """
-        if not self.persistent_memory.enabled:
-            return
-
-        session = str(output.tracking_session_id).strip()
-
-        if not session or source_ns <= 0:
-            return
-
-        for candidate in output.candidates:
-            person_id = str(candidate.person_id).strip()
-            generation = int(candidate.identity_generation)
-
-            if (
-                not person_id
-                or generation < 1
-                or not candidate.identity_confirmed
-                or candidate.identity_state in {
-                    "AMBIGUOUS",
-                    "INSUFFICIENT",
-                }
-            ):
-                continue
-
-            key = (session, person_id, generation)
-
-            count = (
-                self._persistent_observation_counts.get(key, 0)
-                + 1
-            )
-
-            try:
-                saved = self.persistent_memory.save_confirmed(
-                    tracking_session_id=session,
-                    person_id=person_id,
-                    generation=generation,
-                    observation_count=count,
-                    last_observation_ns=source_ns,
-                )
-
-                if saved:
-                    self._persistent_observation_counts[key] = count
-                    self.persistent_saved += 1
-
-            except (
-                OSError,
-                sqlite3.Error,
-                RuntimeError,
-                ValueError,
-                TypeError,
-            ) as exc:
-                self.persistent_errors += 1
-                self.get_logger().error(
-                    "[PERSISTENT MEMORY] Save failed: "
-                    + type(exc).__name__
-                    + ": "
-                    + str(exc),
-                    throttle_duration_sec=5.0,
-                )
-
-    # ========================================================================
     # DIAGNOSTICS
     # ========================================================================
 
@@ -993,10 +883,7 @@ class PersonTrackingNode(Node):
             f"PENDING={len(self.pending)} | "
             f"GEOMETRY_UNAVAILABLE={self.geometry_unavailable} | "
             f"ACTIVE_TRACKS={len(self.engine.active)} | "
-            f"DORMANT_TRACKS={len(self.engine.dormant)} | "
-            f"PERSISTENCE_ENABLED={self.persistent_memory.enabled} | "
-            f"PERSISTENT_SAVED={self.persistent_saved} | "
-            f"PERSISTENT_ERRORS={self.persistent_errors}"
+            f"DORMANT_TRACKS={len(self.engine.dormant)}"
         )
 
     def discard_pending_on_shutdown(self):
@@ -1024,11 +911,7 @@ def main(args=None):
     finally:
         if node is not None:
             node.discard_pending_on_shutdown()
-
-            try:
-                node.persistent_memory.close()
-            finally:
-                node.destroy_node()
+            node.destroy_node()
 
         if rclpy.ok():
             rclpy.shutdown()

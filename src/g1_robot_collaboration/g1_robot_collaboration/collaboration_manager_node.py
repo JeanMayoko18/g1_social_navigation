@@ -58,15 +58,12 @@ from g1_social_msgs.msg import (
     DirectionalConstraintRequest,
     DirectionalConstraintStatus,
 )
-from g1_social_common.social_navigation_events import (
+from g1_social_common import (
     SOCIAL_EVENT_CLEAR,
     SOCIAL_EVENT_INTRUSION_CONFIRMED,
     SOCIAL_EVENT_OBSERVATION_LOST,
     SOCIAL_EVENT_OBSERVATION_REACQUIRED,
     normalize_social_navigation_event,
-)
-
-from g1_social_common.collaboration_states import (
     STATE_ANNOUNCING_DETECTION,
     STATE_ASKING,
     STATE_CONFIRMING_HUMAN_INTENT,
@@ -81,19 +78,10 @@ from g1_social_common.collaboration_states import (
     STATE_WAITING,
     STATE_WAITING_FOR_CONFIRMATION,
     STATE_WAITING_FOR_HUMAN,
-)
-
-from g1_social_common.navigation_states import (
     NAVIGATION_NAVIGATING,
     normalize_navigation_state,
-)
-
-from g1_social_common.dialogue_texts import (
     get_dialogue_text,
     normalize_dialogue_language,
-)
-
-from g1_social_common.trajectory_validation import (
     TRAJECTORY_VALIDATION_CONFLICT,
     TRAJECTORY_VALIDATION_UNKNOWN,
     TRAJECTORY_VALIDATION_VALID,
@@ -6699,7 +6687,7 @@ class CollaborationManager(Node):
             reason="PASSAGE_CLARIFICATION_REQUESTED",
         )
 
-    def _request_terminal_stop(self, *, reason):
+    def _request_terminal_stop_old(self, *, reason):
         if self.pending_terminal_stop is not None:
             return
 
@@ -6747,6 +6735,72 @@ class CollaborationManager(Node):
             f"reason={reason}"
         )
 
+    def _request_terminal_stop(self, *, reason):
+        """Reserve and supervise public goal termination."""
+
+        if self.pending_terminal_stop is not None:
+            return
+
+        goal_id = str(
+            self.active_navigation_goal_id or ""
+        ).strip()
+
+        if not goal_id:
+            return
+
+        # Reserve ownership before attempting publication.
+        self.pending_terminal_stop = {
+            "goal_id": goal_id,
+            "request_id": "",
+            "requested_at": time.monotonic(),
+            "reason": reason,
+        }
+
+        self.terminal_stop_fault_reported = False
+        self.social_resolution_aborted = True
+        self.route_waiting_for_change = False
+        self.deferred_clear_replan_goal_id = ""
+
+        self._invalidate_trajectory_validation(
+            reason=reason
+        )
+
+        self._transition_to(
+            STATE_WAITING,
+            reason=f"TERMINAL_STOP_{reason}",
+        )
+
+        # Publication failure must not discard ownership.
+        try:
+            request_id = self._publish_collaborative_decision(
+                action="STOP",
+                outcome="SOCIAL_RESOLUTION_FAILED",
+                human_intent=self.confirmed_human_intent,
+                directional_constraint="NONE",
+                path_id="",
+                reason=reason,
+            )
+
+            if request_id:
+                self.pending_terminal_stop["request_id"] = (
+                    request_id
+                )
+            else:
+                self.get_logger().error(
+                    "[TERMINAL STOP] "
+                    "Publication returned no request ID."
+                )
+
+        except Exception as exc:
+            self.get_logger().error(
+                "[TERMINAL STOP] Publication failed | "
+                f"goal={goal_id} | error={exc}"
+            )
+
+        self.get_logger().warning(
+            "[TERMINAL STOP] Pending | "
+            f"goal={goal_id} | reason={reason}"
+        )
 
     def _human_intent_callback(self, msg):
         interaction_id = str(msg.interaction_id or "").strip()
@@ -8835,31 +8889,15 @@ class CollaborationManager(Node):
                 )
 
         elif action == "START" and path_id:
-            mode_c_restart = bool(
-                reason == "MODE_C_VALIDATED_NAV2_RESTART"
-                and str(
-                    getattr(self, "_episode_mode", "")
-                ).strip().upper() == "C"
-                and str(
-                    directional_constraint or ""
-                ).strip().upper() == "NONE"
-                and self._released
-                and not self._denied_scope
-                and self.dialogue_outcome != "DENY_CONFIRMED"
-                and self.pending_terminal_stop is None
-                and self._stopped()
-                and self._trajectory_execution_allowed(path_id)
-            )
-
-            if not mode_c_restart:
-                raise RuntimeError(
-                    "START with path_id requires validated Mode C recovery."
-                )
-
-        elif path_id:
-            raise RuntimeError(
-                f"{action} must not contain a path_id."
-            )
+            tx = getattr(self, "_refusal_transaction", None)
+            candidate = self._current_reviewed_detour() if tx and tx.get("hold") else None
+            if (reason != "POST_REFUSAL_VALIDATED_DETOUR" or candidate is None
+                    or candidate.path_id != path_id or tx.get("submitted")
+                    or tx["scope"] != self._scope or tx["goal"] != self.active_navigation_goal_id
+                    or tx["epoch"] != self._goal_epoch or not self._stopped()
+                    or self._denied_scope != self._scope or human_intent != "DENY_PASSAGE"
+                    or directional_constraint != "NONE"):
+                return ""
 
         msg = CollaborativeDecision()
         msg.header.stamp = self.get_clock().now().to_msg()
@@ -8873,6 +8911,8 @@ class CollaborationManager(Node):
         msg.outcome = outcome
         msg.human_intent = human_intent
         msg.directional_constraint = directional_constraint
+        if action == "START" and path_id:
+            msg.refusal_hold_id = tx["hold"]
         msg.path_id = path_id
         msg.reason = reason
 
@@ -8893,7 +8933,7 @@ class CollaborationManager(Node):
 
         return msg.request_id
 
-    def _watch_terminal_stop(self, now):
+    def _watch_terminal_stop_old(self, now):
         pending = self.pending_terminal_stop
 
         if (
@@ -8936,6 +8976,63 @@ class CollaborationManager(Node):
         pending["request_id"] = request_id
         pending["last_retry_at"] = now
 
+    def _watch_terminal_stop(self, now):
+        """Supervise termination until public confirmation."""
+
+        pending = self.pending_terminal_stop
+
+        if (
+            pending is None
+            or pending["goal_id"]
+                != self.active_navigation_goal_id
+        ):
+            return
+
+        if now - pending["requested_at"] < 10.0:
+            return
+
+        if not self.terminal_stop_fault_reported:
+            self.terminal_stop_fault_reported = True
+
+            self.get_logger().error(
+                "[STOP FAULT] Public termination unconfirmed; "
+                "execution remains inhibited. "
+                "Operator check required."
+            )
+
+        if now - pending.get(
+            "last_retry_at",
+            pending["requested_at"],
+        ) < 5.0:
+            return
+
+        # Throttle attempts even when publication fails.
+        pending["last_retry_at"] = now
+
+        try:
+            request_id = self._publish_collaborative_decision(
+                action="STOP",
+                outcome="TERMINATION_PENDING",
+                human_intent=self.confirmed_human_intent,
+                directional_constraint="NONE",
+                path_id="",
+                reason="PUBLIC_TERMINATION_UNCONFIRMED",
+            )
+
+            if request_id:
+                pending["request_id"] = request_id
+            else:
+                self.get_logger().error(
+                    "[TERMINAL STOP] "
+                    "Retry returned no request ID."
+                )
+
+        except Exception as exc:
+            self.get_logger().error(
+                "[TERMINAL STOP] Retry failed | "
+                f"goal={pending['goal_id']} | error={exc}"
+            )
+            
     def _send_pending_hri_close(self):
         pending = self.pending_hri_close
 

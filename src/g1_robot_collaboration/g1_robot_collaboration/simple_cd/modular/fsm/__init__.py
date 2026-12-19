@@ -162,10 +162,12 @@ from .collaboration import CollaborationFSMMixin
 from .social_events import SocialEventsMixin
 from .goal_context import GoalContextMixin
 from .resolution import SocialResolutionMixin
+from .mode_coordination import CollaborationModeClient
 
 __all__ = [
     "CollaborationFSMMixin",
     "SocialEventsMixin",
     "GoalContextMixin",
     "SocialResolutionMixin",
+    "CollaborationModeClient",
 ]

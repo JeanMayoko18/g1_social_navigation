@@ -1,0 +1,8 @@
+# Generic SLAM Toolbox mapping mode.
+# Frames, scan topic and sensor-dependent settings
+# require robot-specific information.
+
+slam_toolbox:
+  ros__parameters:
+
+    mode: mapping

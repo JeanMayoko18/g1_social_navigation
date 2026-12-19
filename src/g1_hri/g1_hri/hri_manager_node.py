@@ -19,7 +19,7 @@ from hri_msgs.msg import LiveSpeech
 import json
 from std_msgs.msg import String
 from g1_social_msgs.msg import SpeechCancelRequest
-from g1_social_common.dialogue_texts import (
+from g1_social_common import (
     get_dialogue_text,
     normalize_dialogue_language,
 )

@@ -63,7 +63,7 @@ Important:
     It only explains an upstream deterministic decision.
 """
 import copy
-from g1_social_common.navigation_states import (
+from g1_social_common import (
     is_inactive_navigation_state,
     is_navigating_state,
 )

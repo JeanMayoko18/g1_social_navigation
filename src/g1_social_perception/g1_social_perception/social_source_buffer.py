@@ -3,10 +3,6 @@
 from copy import deepcopy
 from dataclasses import dataclass
 import math
-from g1_social_perception.individual_social_evaluator import (
-    IndividualSocialEvaluator,
-    ObservedPerson,
-)
 
 
 @dataclass(frozen=True)
